@@ -4,8 +4,7 @@
 
 sudo                        core runs its system commands through sudo
 systemd                     core calls systemctl to ask whether the access point runs; never started as init
-wireless-tools              core reads the Wi-Fi name with iwconfig and iwlist
-procps                      core looks for and signals processes with pgrep and pkill
+procps                      core signals the processes of the screens with pkill
 iproute2                    the entry point reads the state of the network interfaces
 libusb-1.0-0                library behind the USB interface of core
 libx11-6                    library the keyboard and scanner handler of core loads when it is imported

@@ -1,26 +1,27 @@
 """The readings the box confirms to its server, and the start each event names."""
-import json
 import tempfile
 
 import common
 import services_common as box
 
 CREDENTIAL = 'suite-credential-confirmed-readings'
-PAIR = '/viin_hw_homepage/pair'
+PAIR = '/viin_hw/pair'
 CODE = 'K7Q2-M9XD-4TWP'
 PAIRED = {'status': 'paired', 'token': CREDENTIAL, 'box_name': 'Weighing station'}
-ACTION = '/hw_drivers/action'
+ACTION = '/iot_drivers/action'
 READING = '/iot/reading'
 SESSION = 'box-suite-confirmed-readings-session'
 REQUEST = 'box-suite-request-of-a-moved-core'
 WEIGHT = 2.75
 NUMBER = 9
 # The seams the box applies once it has started, but this one.
-SEAMS = (1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 15, 17, 18)
+SEAMS = (1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 15, 18)
 # Core's event manager takes one more parameter in its call for a device that changed.
-SIGNATURE_MOVED = {'def device_changed(self, device):': 'def device_changed(self, device, origin=None):'}
+SIGNATURE_MOVED = {
+    'def device_changed(self, device, data=None):': 'def device_changed(self, device, data=None, origin=None):'}
 # Core's event holds the data of the action under way under another key than the one the pages read.
-EVENT_MOVED = {"'request_data': ": "'action_data': "}
+EVENT_MOVED = {
+    "request.params.get('data', {})": "request.params.get('action_data', {})"}
 
 
 def read_on_a_box_whose_event_seam_moved():
@@ -39,10 +40,12 @@ def read_on_a_box_whose_event_seam_moved():
     common.forget_cached_configuration()
     box.wait_for_devices(box.SCALE)
     box.SCALE_FILE.write_text(f'{WEIGHT}\n')
-    answer = common.call_route(ACTION, session_id=SESSION, device_identifier=box.SCALE, data=json.dumps(
-        {'action': 'read_once', 'viin_iot_request': REQUEST, 'viin_iot_attest': True}))
+    answer = common.call_route(
+        ACTION, session_id=SESSION, device_identifier=box.SCALE,
+        data={'action': 'read_once', 'viin_iot_request': REQUEST, 'viin_iot_attest': True})
     events = [event for event in common.core('event_manager').event_manager.events
-              if (event.get('request_data') or {}).get('viin_iot_request') == REQUEST]
+              if REQUEST in (event.get('viin_iot_request'),
+                             (event.get('action_args') or {}).get('viin_iot_request'))]
     return {
         'state': common.seam_states(common.layer('seams').integrity()).get(NUMBER),
         'paired': paired.get('status'),

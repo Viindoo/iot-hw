@@ -14,6 +14,7 @@ import hmac
 import ipaddress
 import logging
 import re
+import socket
 import time
 
 import netifaces
@@ -101,7 +102,7 @@ def origin(address, plain=False):
 def box_hosts():
     """The names and addresses by which a browser reaches this box, each as `origin` spells a host."""
     helpers = core('tools.helpers')
-    name = helpers.get_hostname().lower()
+    name = socket.gethostname().lower()
     # The installer's name for the box and the name Viindoo issued for it: the box reports them as its address.
     found = {'localhost', name, f'{name}.local'}
     found.update(
@@ -190,7 +191,7 @@ def is_unlocked():
 
 def refusal(answer=REFUSAL):
     """What a route answers to a request it does not serve: `answer`, with status 403 where it can."""
-    if request.dispatcher.routing_type == 'json':
+    if request.dispatcher.routing_type != 'http':
         return dict(answer)
     return request.make_json_response(answer, status=403)
 

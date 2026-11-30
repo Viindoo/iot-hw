@@ -19,7 +19,8 @@ readonly HOME_DIR="${ROOT}/home/pi"
 readonly DONE="${HOME_DIR}/viin-box-first-start-done"
 readonly CONF="${HOME_DIR}/odoo.conf"
 readonly SERIAL_FILE="${ROOT}/sys/firmware/devicetree/base/serial-number"
-# The card is read-only on a box; the second path leads to it under the directories that live in memory.
+# The card of a box is writable, and /etc, /var and /tmp live in memory; the second path leads to the card under them.
+# A card found mounted read-only (an image that came from an older release) is opened for the block and closed again.
 # The home of the box user is on the card itself, so opening the card opens the configuration too.
 readonly CARD="${ROOT}/ ${ROOT}/root_bypass_ramdisks"
 

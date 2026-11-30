@@ -228,7 +228,7 @@ def _known_queues():
 def _ask_queues(generation):
     try:
         queues = _own_connection().getPrinters()
-    except Exception as error:
+    except Exception as error:  # print server and device libraries raise many kinds; the page gets a reason
         _logger.debug('The print queues cannot be read: %s', type(error).__name__)
         return
     _remember_queues(queues, generation)
@@ -359,7 +359,7 @@ def _run_test(device, kind):
     if device.device_type != 'scale':
         try:
             connection = _own_connection()
-        except Exception as error:
+        except Exception as error:  # print server and device libraries raise many kinds; the page gets a reason
             _logger.warning('The print server cannot be reached: %s', type(error).__name__)
             return _answer(FAILED, kind, reason='queue_missing')
 
@@ -369,7 +369,7 @@ def _run_test(device, kind):
                 outcome['answer'] = _scale_test(device, kind)
             else:
                 outcome['answer'] = _printer_test(device, kind, connection, trial)
-        except Exception as error:
+        except Exception as error:  # print server and device libraries raise many kinds; the page gets a reason
             _logger.warning(
                 'The test of the device %s failed: %s', device.device_identifier, type(error).__name__, exc_info=True)
             outcome['answer'] = _answer(FAILED, kind, reason='device_error')
@@ -396,7 +396,7 @@ def _run_test(device, kind):
     def follow():
         try:
             followed['answer'] = _follow_job(connection, kind, device.device_identifier, answer.job)
-        except Exception as error:
+        except Exception as error:  # print server and device libraries raise many kinds; the page gets a reason
             _logger.warning(
                 'The test job of the device %s cannot be followed: %s', device.device_identifier, type(error).__name__,
                 exc_info=True)
@@ -423,7 +423,7 @@ def _cancel_on_new_connection(number):
     def cancel():
         try:
             _own_connection().cancelJob(number)
-        except Exception as error:
+        except Exception as error:  # print server and device libraries raise many kinds; the page gets a reason
             _logger.warning('The test job %s cannot be cancelled: %s', number, type(error).__name__)
 
     canceller = threading.Thread(target=cancel, name='ViinDeviceTestCancel', daemon=True)
@@ -436,7 +436,7 @@ def _scale_test(device, kind):
     read = True
     try:
         device.action({'action': SCALE_ACTION})
-    except Exception as error:
+    except Exception as error:  # print server and device libraries raise many kinds; the page gets a reason
         read = False
         _log_unread_scale(device.device_identifier, error)
     data = device.data if isinstance(device.data, dict) else {}
@@ -529,7 +529,8 @@ def _status_ticket(device):
     composed = []
     twin = copy.copy(device)
     twin.print_raw = lambda data, *_args, **_options: composed.append(data)
-    twin.print_status()
+    # Core prints the ticket of a printer that is not on a USB port only when an action asks for it.
+    twin.print_status({'action': 'status'})
     return b''.join(composed)
 
 
@@ -603,7 +604,7 @@ def _printer_test(device, kind, connection, trial):
     queue = device.device_identifier
     try:
         answered = _queue(connection, queue)
-    except Exception as error:
+    except Exception as error:  # print server and device libraries raise many kinds; the page gets a reason
         _logger.warning('The print queue of %s cannot be read: %s', queue, type(error).__name__)
         return _answer(FAILED, kind, reason='queue_missing')
     if not answered['accepting'] or answered['state'] == 'stopped':
@@ -629,7 +630,7 @@ def _printer_test(device, kind, connection, trial):
         _logger.warning('The test job %s of the queue %s came after the test ended and is cancelled', number, queue)
         try:
             connection.cancelJob(number)
-        except Exception as error:
+        except Exception as error:  # print server and device libraries raise many kinds; the page gets a reason
             _logger.warning('The test job %s of the queue %s cannot be cancelled: %s', number, queue,
                             type(error).__name__)
         return _answer(FAILED, kind, reason='print_server_silent')
@@ -666,7 +667,7 @@ def _follow_job(connection, kind, queue, number):
         queue_now['message'] or ', '.join(queue_now['reasons']))
     try:
         connection.cancelJob(number)
-    except Exception as error:
+    except Exception as error:  # print server and device libraries raise many kinds; the page gets a reason
         _logger.warning('The test job %s of the queue %s cannot be cancelled: %s', number, queue, type(error).__name__)
     how, address = _connected_by(queue_now['device_uri'])
     detail = {'job': number, 'job_state': state, 'queue': _shown(queue_now, message=False), 'connection': how}
@@ -746,15 +747,14 @@ def make_label_printer(identifier):
             return {'status': 'refused', 'reason': 'already_added', 'queue': existing}
         uri = queue['device-uri']
         name = _label_queue_name(device, queues)
-        with core('tools.helpers').writable():
-            connection.addPrinter(name=name, device=uri)
-            connection.setPrinterInfo(name, _text(device.device_name, 120))
-            connection.enablePrinter(name)
-            connection.acceptJobs(name)
-            connection.setPrinterUsersAllowed(name, ['all'])
-            if 'usb' in uri:
-                connection.addPrinterOptionDefault(name, 'usb-no-reattach', 'true')
-                connection.addPrinterOptionDefault(name, 'usb-unidir', 'true')
+        connection.addPrinter(name=name, device=uri)
+        connection.setPrinterInfo(name, _text(device.device_name, 120))
+        connection.enablePrinter(name)
+        connection.acceptJobs(name)
+        connection.setPrinterUsersAllowed(name, ['all'])
+        if 'usb' in uri:
+            connection.addPrinterOptionDefault(name, 'usb-no-reattach', 'true')
+            connection.addPrinterOptionDefault(name, 'usb-unidir', 'true')
         # The page names the new queue at once, even if the print server is slow to answer the next time.
         _remember_queues({**queues, name: {'device-uri': uri}}, fresh=False)
     _logger.info('The printer %s gets the print queue %s, which core takes for a label printer', identifier, name)

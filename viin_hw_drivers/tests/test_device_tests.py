@@ -3,6 +3,7 @@ that is a label printer."""
 import json
 import logging
 import subprocess
+import sys
 import threading
 import time
 import types
@@ -17,7 +18,32 @@ WEIGHT = 1.234
 LONGEST_READ = 10
 
 
-class DeviceTestCase(common.BoxCase):
+_printer_interfaces = []
+
+
+def have_the_printers_of_core():
+    """Have the box list the print queues of the software box as printers, as core does on a box.
+
+    The software box loads the printer files of core by a handler file of its own, and the box service starts the
+    printer interface. Where it does not, the files are loaded and the interface is started here, once per process.
+    """
+    common.load_core_handlers()
+    if not _printer_interfaces and not common.box_lists_the_printers():
+        interface = common.core('main').interfaces['PrinterInterface']()
+        interface.start()
+        _printer_interfaces.append(interface)
+
+
+class PrintersCase(common.BoxCase):
+    """A test on the box with the printers of the software box among its devices."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        have_the_printers_of_core()
+
+
+class DeviceTestCase(PrintersCase):
 
     def tried(self, identifier, proof=None):
         return self.call(box.DEVICE_TEST, proof=proof, device_identifier=identifier)
@@ -87,7 +113,7 @@ class TestPrinterTestWhileCoreScansThePrinters(DeviceTestCase):
 
     def test_printer_test_does_not_wait_for_the_print_server_lock_core_holds_during_a_scan_of_the_printers(self):
         [printer] = box.wait_for_devices(box.OFFICE_PRINTER)
-        scan_lock = type(printer).__init__.__globals__['cups_lock']
+        scan_lock = printer.cups_lock
         before = box.print_jobs(box.OFFICE_PRINTER)
 
         with scan_lock:
@@ -799,13 +825,15 @@ class TestScaleThatGivesNoReading(DeviceTestCase):
         self.assertEqual((answer['status'], answer['detail']['value']), ('ok', WEIGHT), answer)
 
 
-class TestScannerTakenForAKeyboard(common.BoxCase):
+class TestScannerTakenForAKeyboard(PrintersCase):
 
     def setUp(self):
         super().setUp()
         [self.scanner, *_others] = box.wait_for_devices(
             box.SCANNER, box.SCALE, box.OFFICE_PRINTER, box.LABEL_PRINTER, box.RECEIPT_PRINTER)
         self.addCleanup(self.scanner.action, {'action': 'update_is_scanner', 'is_scanner': True})
+        # Core reports from a box that has an address.
+        self.enterContext(mock.patch.object(common.core('tools.helpers'), 'get_ip', return_value='192.0.2.10'))
         # A server that takes the reports of the box: none is owed when the scanner is switched.
         self.server_of_the_box = self.box_with_server(CREDENTIAL, channel='box-suite-channel')
         _answer, self.proof = self.unlock(box.settings_code(CREDENTIAL))
@@ -840,7 +868,7 @@ class TestScannerTakenForAKeyboard(common.BoxCase):
         self.assertEqual(self.scanner.device_type, 'scanner')
 
 
-class TestOfficePrinterThatIsALabelPrinter(common.BoxCase):
+class TestOfficePrinterThatIsALabelPrinter(PrintersCase):
 
     def setUp(self):
         super().setUp()
@@ -920,7 +948,7 @@ class TestOfficePrinterThatIsALabelPrinter(common.BoxCase):
         self.assertEqual(self.label_queue_on_the_page(), added['queue'])
 
 
-class TestDeviceListWhileThePrintServerIsSlow(common.BoxCase):
+class TestDeviceListWhileThePrintServerIsSlow(PrintersCase):
     """The page reads the device list on a clock of its own: the print server never holds a read for long."""
 
     class PrintServer:
@@ -1000,3 +1028,123 @@ class TestDeviceListWhileThePrintServerIsSlow(common.BoxCase):
         made = [line.split()[2].rstrip(':') for line in box.print_queues().splitlines()
                 if line.startswith('device for ') and 'ZPL' in line.split()[2]]
         box.remove_print_queues(*made)
+
+
+class FakePrintServer:
+    """The print server as far as a box that adds a queue can tell: the queues it holds, and what was done to one."""
+
+    def __init__(self):
+        self.queues = {}
+        self.done = []
+
+    def getPrinters(self):  # noqa: N802 - the name pycups gives it
+        return {name: {'device-uri': uri} for name, uri in self.queues.items()}
+
+    def addPrinter(self, name, device):  # noqa: N802
+        self.queues[name] = device
+        self.done.append(('add', name))
+
+    def enablePrinter(self, name):  # noqa: N802
+        self.done.append(('enable', name))
+
+    def acceptJobs(self, name):  # noqa: N802
+        self.done.append(('accept', name))
+
+    def setPrinterUsersAllowed(self, name, users):  # noqa: N802
+        self.done.append(('allow', name, tuple(users)))
+
+
+class TestNetworkPrinterThatDoesNotAnnounceItself(common.BoxCase):
+    """A network printer with a fixed address, which no search finds, is given a print queue of its own: core then
+    lists it as a printer of the kind its name says."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        common.load_core_handlers()
+
+    def setUp(self):
+        super().setUp()
+        self.printers = sys.modules['odoo.addons.viin_hw_drivers.controllers.printers']
+        self.server = FakePrintServer()
+        self.enterContext(mock.patch.object(self.printers, '_print_server', return_value=self.server))
+
+    def test_printer_is_added_once_as_a_queue_the_kind_it_was_given_is_found_in(self):
+        answer = self.printers.add_network_printer('192.0.2.51', 'receipt')
+
+        self.assertEqual((answer['status'], answer['kind']), ('added', 'receipt_printer'), answer)
+        self.assertEqual(self.server.queues, {answer['queue']: 'socket://192.0.2.51:9100'})
+        self.assertEqual([step[0] for step in self.server.done], ['add', 'enable', 'accept', 'allow'])
+        self.assertEqual(self.printers.kind_by_name(answer['queue']), 'receipt_printer')
+
+    def test_device_core_lists_for_the_queue_is_the_identifier_the_answer_names(self):
+        answer = self.printers.add_network_printer('192.0.2.52', 'label')
+
+        interface = common.core('main').interfaces['PrinterInterface']
+        self.assertEqual(answer['identifier'], interface.get_identifier(None, answer['queue']))
+        self.assertEqual(answer['appears_within'], interface._loop_delay)
+        self.assertEqual(self.printers.kind_by_name(answer['queue']), 'label_printer')
+
+    def test_printer_added_a_second_time_is_not_added_again(self):
+        first = self.printers.add_network_printer('192.0.2.53', 'office')
+
+        second = self.printers.add_network_printer('192.0.2.53', 'office')
+
+        self.assertEqual(
+            (second['status'], second['reason'], second['queue']), ('refused', 'already_added', first['queue']))
+        self.assertEqual(len(self.server.queues), 1)
+
+    def test_box_whose_print_server_core_did_not_load_adds_nothing(self):
+        with mock.patch.dict(common.core('main').interfaces, clear=True):
+            answer = self.printers.add_network_printer('192.0.2.54', 'office')
+
+        self.assertEqual(answer, {'status': 'failed', 'reason': 'print_server_unavailable'})
+        self.assertEqual(self.server.queues, {})
+
+    def test_print_server_that_refuses_the_queue_is_answered_without_quoting_it(self):
+        def refuse(**_options):
+            raise RuntimeError('socket://user:s3cret@192.0.2.55')
+
+        self.server.addPrinter = refuse
+
+        answer = self.printers.add_network_printer('192.0.2.55', 'office')
+
+        self.assertEqual(answer, {'status': 'failed', 'reason': 'print_server_error'})
+
+
+class TestStatusTicketOfAPrinter(common.BoxCase):
+    """The ticket the test of a printer shows is the one core composes for it, kept instead of printed."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        common.load_core_handlers()
+
+    def printer(self, usb):
+        driver = next(driver for driver in common.core('main').drivers if driver.__name__ == 'PrinterDriver')
+        printer = object.__new__(driver)
+        printer.__dict__.update(
+            connected_by_usb=usb, device_subtype='office_printer', ip=None, device_name='Box suite printer',
+            printed=[])
+        printer.print_raw = lambda data, *_arguments, **_options: printer.printed.append(data)
+        return printer
+
+    def setUp(self):
+        super().setUp()
+        wifi = common.core('tools.wifi')
+        self.enterContext(mock.patch.object(wifi, 'is_access_point', return_value=False))
+        self.enterContext(mock.patch.object(wifi, 'get_current', return_value=None))
+
+    def test_ticket_of_a_printer_on_the_network_is_composed_and_names_a_viindoo_box(self):
+        printer = self.printer(usb=False)
+
+        ticket = common.layer('device_tests')._status_ticket(printer)
+
+        self.assertTrue(ticket.startswith(b'Viindoo IoT Box'), ticket)
+        self.assertNotIn(b'Odoo', ticket)
+        self.assertEqual(printer.printed, [])
+
+    def test_ticket_of_a_printer_on_a_usb_port_is_the_same_kind_of_ticket(self):
+        ticket = common.layer('device_tests')._status_ticket(self.printer(usb=True))
+
+        self.assertTrue(ticket.startswith(b'Viindoo IoT Box'), ticket)

@@ -85,6 +85,8 @@ REPEAT_TEXT_LIMIT = 300
 WEB_SERVER_RESTARTS = 3
 # Makes the running web server read its certificate again; fails when no web server runs.
 WEB_SERVER_RELOAD = ('sudo', '-n', 'nginx', '-s', 'reload')
+# What starts a web server that does not run: core does the same on a box, and nothing on another machine.
+WEB_SERVER_START = ('sudo', 'service', 'nginx', 'restart')
 # Where the master process of the web server writes its process number: `pid` of the nginx.conf of the image.
 WEB_SERVER_PID_FILE = '/run/nginx.pid'
 # How long a reload of the web server waits, at the most, for the web server to read its files.
@@ -146,6 +148,22 @@ def utc_now():
     return datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
 
 
+def valid_from(certificate):
+    """The first moment a certificate is valid, as the naive UTC time the layer works in.
+
+    The timezone-aware property exists from cryptography 42; the naive one it replaces is read where the box
+    system ships an older library.
+    """
+    aware = getattr(certificate, 'not_valid_before_utc', None)
+    return aware.replace(tzinfo=None) if aware is not None else certificate.not_valid_before
+
+
+def valid_until(certificate):
+    """The last moment a certificate is valid, as `valid_from` gives its first."""
+    aware = getattr(certificate, 'not_valid_after_utc', None)
+    return aware.replace(tzinfo=None) if aware is not None else certificate.not_valid_after
+
+
 def iso_time(moment):
     return moment.replace(microsecond=0).isoformat() + 'Z'
 
@@ -190,7 +208,7 @@ def describe(certificate):
     return {
         'fingerprint': fingerprint(certificate),
         'subject': certificate.subject.rfc4514_string(),
-        'expiry': iso_time(certificate.not_valid_after),
+        'expiry': iso_time(valid_until(certificate)),
         'names': names(certificate),
     }
 
@@ -286,8 +304,7 @@ def _store_pins(server, certificates):
     if unchanged and _origin(known_server) == _origin(server):
         return
     path = _pins_path(helpers)
-    with helpers.writable():
-        _write_whole(path, b'server: %s\n' % server.encode() + b''.join(map(_pem, certificates)))
+    _write_whole(path, b'server: %s\n' % server.encode() + b''.join(map(_pem, certificates)))
     if helpers.get_conf(PINS_KEY) != str(path):
         helpers.update_conf({PINS_KEY: str(path)})
 
@@ -326,10 +343,10 @@ def replacing_certificates(server, certificates):
     try:
         _store_pins(server, certificates)
         yield
-    except Exception:
+    except Exception:  # cleans up, then raises again
         try:
             _store_pins(*known)
-        except Exception as error:
+        except Exception as error:  # what could not be put back is logged by kind only
             # Its traceback would show the failure it follows, whose message may quote what the block was storing.
             _logger.error('The certificates this box trusted could not be put back (%s)', type(error).__name__)
         raise
@@ -468,7 +485,7 @@ def verification_problem(host, port, candidates=(), store=True):
         return _PROBLEMS.get(error.verify_code, 'invalid')
 
 
-def _unverified_context():
+def unverified_context():
     """Accepts any certificate: for reading what a server shows, never for sending what must stay secret."""
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
@@ -480,7 +497,7 @@ def _unverified_context():
 def presented_certificate(host, port):
     """The certificate a server presents, read without verifying it and without sending a request."""
     with socket.create_connection((host, port), timeout=TIMEOUT) as plain:
-        with _unverified_context().wrap_socket(plain, server_hostname=host) as secured:
+        with unverified_context().wrap_socket(plain, server_hostname=host) as secured:
             return x509.load_der_x509_certificate(secured.getpeercert(binary_form=True))
 
 
@@ -489,7 +506,7 @@ def unverified_server_time(host, port):
 
     :return: the time; ``None`` when the server cannot be reached or gives none
     """
-    connection = http.client.HTTPSConnection(host, port, timeout=TIMEOUT, context=_unverified_context())
+    connection = http.client.HTTPSConnection(host, port, timeout=TIMEOUT, context=unverified_context())
     try:
         connection.request('HEAD', '/')
         moment = parsedate_to_datetime(connection.getresponse().headers.get('Date'))
@@ -613,7 +630,7 @@ def _reload_web_server():
             # A restart by core started this web server after the reload was asked for: it is asked again.
             continue
         try:
-            core('tools.helpers').start_nginx_server()
+            subprocess.check_call(WEB_SERVER_START, timeout=60)
             break
         except subprocess.CalledProcessError:
             # Core restarts the web server too, and two restarts at the same moment fail one of them.
@@ -641,7 +658,7 @@ def serve_new_certificate():
     for callback in _certificate_listeners:
         try:
             callback()
-        except Exception:
+        except Exception:  # a listener of the certificate must not stop the others
             _logger.exception('A listener of the box certificate failed')
 
 
@@ -692,23 +709,21 @@ def write_system_files(paths, content, mode):
     :raises subprocess.SubprocessError: likewise
     """
     paths = _distinct(paths)
-    with core('tools.helpers').writable():
-        try:
-            for path in paths:
-                _stage(path, content, mode)
-            _as_root('sync', *(path + STAGED for path in paths))
-            for path in paths:
-                _commit(path)
-            _as_root('sync', *_directories(paths))
-        except BaseException:
-            _discard_staged(paths)
-            raise
+    try:
+        for path in paths:
+            _stage(path, content, mode)
+        _as_root('sync', *(path + STAGED for path in paths))
+        for path in paths:
+            _commit(path)
+        _as_root('sync', *_directories(paths))
+    except BaseException:  # cleans up, then raises again
+        _discard_staged(paths)
+        raise
 
 
 def remove_system_files(paths):
     """Delete each of `paths` as root, under /etc and on the card alike; a file that does not exist is no error."""
-    with core('tools.helpers').writable():
-        _as_root('rm', '-f', '--', *_distinct(paths))
+    _as_root('rm', '-f', '--', *_distinct(paths))
 
 
 class Unreadable(OSError):
@@ -809,28 +824,27 @@ def replace_pair(directories, certificate_pem, key_pem):
     generation = GENERATION_PREFIX + secrets.token_hex(8)
     previous = {place: _generation_of(place) for place in places}
     switching = []
-    with core('tools.helpers').writable():
-        try:
-            for place in places:
-                _as_root('install', '-d', '-m', '700', place)
-                _as_root('install', '-d', '-m', '700', f'{place}/{generation}')
-                _as_root('install', '-m', '644', '/dev/stdin', f'{place}/{generation}/fullchain.pem',
-                         data=certificate_pem)
-                _as_root('install', '-m', '600', '/dev/stdin', f'{place}/{generation}/privkey.pem', data=key_pem)
-            _as_root('sync', *(f'{place}/{generation}/{name}' for place in places
-                               for name in ('fullchain.pem', 'privkey.pem')))
-            for place in reversed(places):
-                switching.append(place)
-                _point(place, generation)
-            _as_root('sync', *places)
-        except BaseException:
-            for place in switching:
-                with contextlib.suppress(OSError, subprocess.SubprocessError):
-                    _point(place, previous[place])
-            for place in places:
-                with contextlib.suppress(OSError, subprocess.SubprocessError):
-                    _as_root('rm', '-rf', '--', f'{place}/{generation}', f'{place}/{CURRENT}{STAGED}')
-            raise
+    try:
+        for place in places:
+            _as_root('install', '-d', '-m', '700', place)
+            _as_root('install', '-d', '-m', '700', f'{place}/{generation}')
+            _as_root('install', '-m', '644', '/dev/stdin', f'{place}/{generation}/fullchain.pem',
+                     data=certificate_pem)
+            _as_root('install', '-m', '600', '/dev/stdin', f'{place}/{generation}/privkey.pem', data=key_pem)
+        _as_root('sync', *(f'{place}/{generation}/{name}' for place in places
+                           for name in ('fullchain.pem', 'privkey.pem')))
+        for place in reversed(places):
+            switching.append(place)
+            _point(place, generation)
+        _as_root('sync', *places)
+    except BaseException:  # cleans up, then raises again
+        for place in switching:
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                _point(place, previous[place])
+        for place in places:
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                _as_root('rm', '-rf', '--', f'{place}/{generation}', f'{place}/{CURRENT}{STAGED}')
+        raise
     return previous[places[0]] if places else None
 
 
@@ -840,10 +854,9 @@ def restore_pair(directories, generation):
     if generation is not None and not _GENERATION.fullmatch(generation):
         raise ValueError('Not the name of a generation')
     places = _distinct(directories)
-    with core('tools.helpers').writable():
-        for place in reversed(places):
-            _point(place, generation)
-        _as_root('sync', *places)
+    for place in reversed(places):
+        _point(place, generation)
+    _as_root('sync', *places)
 
 
 def prune_pairs(directories):
@@ -872,14 +885,12 @@ def prune_pairs(directories):
             if (name.startswith(GENERATION_PREFIX) and name != kept) or name == CURRENT + STAGED:
                 leftovers.append(f'{place}/{name}')
     if leftovers:
-        with core('tools.helpers').writable():
-            _as_root('rm', '-rf', '--', *leftovers)
+        _as_root('rm', '-rf', '--', *leftovers)
 
 
 def remove_pair(directories):
     """Delete each of `directories` with all it holds; for the directories of the pair of the Viindoo name only."""
-    with core('tools.helpers').writable():
-        _as_root('rm', '-rf', '--', *_distinct(directories))
+    _as_root('rm', '-rf', '--', *_distinct(directories))
 
 
 def _places():
@@ -917,9 +928,8 @@ def _finish_installation():
     interrupted = [place for place in _places() if os.path.lexists(place[0] + STAGED)]
     if not interrupted:
         return
-    with core('tools.helpers').writable():
-        completed = [_settle_staged_pair(*place) for place in interrupted]
-        _as_root('sync', *_directories(path for place in interrupted for path in place))
+    completed = [_settle_staged_pair(*place) for place in interrupted]
+    _as_root('sync', *_directories(path for place in interrupted for path in place))
     _logger.warning(
         'A replacement of the web certificate of the box was interrupted: the box keeps the %s certificate',
         'new' if all(completed) else 'previous')
@@ -932,21 +942,20 @@ def _install(certificate_pem, key_pem):
     certificate of another.
     """
     places = _places()
-    with core('tools.helpers').writable():
-        try:
-            for certificate_path, key_path in places:
-                _stage(certificate_path, certificate_pem, '644')
-                _stage(key_path, key_pem, '600')
-            _as_root('sync', *(path + STAGED for place in places for path in place))
-            for certificate_path, key_path in reversed(places):
-                _commit(key_path)
-                _commit(certificate_path)
-            _as_root('sync', *_directories(path for place in places for path in place))
-        except BaseException:
-            with contextlib.suppress(OSError, subprocess.SubprocessError):
-                for place in places:
-                    _settle_staged_pair(*place)
-            raise
+    try:
+        for certificate_path, key_path in places:
+            _stage(certificate_path, certificate_pem, '644')
+            _stage(key_path, key_pem, '600')
+        _as_root('sync', *(path + STAGED for place in places for path in place))
+        for certificate_path, key_path in reversed(places):
+            _commit(key_path)
+            _commit(certificate_path)
+        _as_root('sync', *_directories(path for place in places for path in place))
+    except BaseException:  # cleans up, then raises again
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            for place in places:
+                _settle_staged_pair(*place)
+        raise
 
 
 def _installed_pair():
@@ -966,12 +975,12 @@ def _serving_again_on_failure():
     previous = _installed_pair()
     try:
         yield
-    except Exception:
+    except Exception:  # cleans up, then raises again
         try:
             if previous:
                 _install(*previous)
                 _reload_web_server()
-        except Exception as error:
+        except Exception as error:  # what could not be put back is logged by kind only
             _logger.error('The certificate the box served before could not be put back (%s)', type(error).__name__)
         raise
 
@@ -1008,7 +1017,7 @@ def _is_own(certificate):
 
 
 def _own_common_name(helpers):
-    return f'{BOX_NAME} {helpers.get_serial_number() or "unknown"}'[:64]
+    return f'{BOX_NAME} {helpers.get_identifier() or "unknown"}'[:64]
 
 
 def _interface_addresses():
@@ -1037,7 +1046,7 @@ def site_addresses():
 
 
 def _own_names(helpers):
-    host = helpers.get_hostname()
+    host = socket.gethostname()
     found = [host, f'{host}.local', (helpers.get_conf(BOX_ADDRESS_KEY) or '').strip().lower(), *_interface_addresses()]
     alternative = []
     for name in dict.fromkeys(found):
@@ -1067,7 +1076,7 @@ def _why_replace(helpers):
         return ''
     if name != _own_common_name(helpers):
         return 'the certificate was made for another board'
-    if certificate.not_valid_after - utc_now() < RENEW_BEFORE:
+    if valid_until(certificate) - utc_now() < RENEW_BEFORE:
         return 'the certificate expires soon'
     present = names(certificate)
     # An IPv6 address is left out: the box gives browsers names and IPv4 addresses, and the addresses an interface
@@ -1085,8 +1094,7 @@ def _renewal_path(helpers):
 def _note_renewal(helpers, certificate):
     """Keep, on the card, that `certificate` replaced a certificate this box had made; a failure is logged."""
     try:
-        with helpers.writable():
-            _write_whole(_renewal_path(helpers), fingerprint(certificate).encode())
+        _write_whole(_renewal_path(helpers), fingerprint(certificate).encode())
     except (OSError, subprocess.SubprocessError) as error:
         _logger.warning('The box could not note that it replaced its own certificate (%s)', type(error).__name__)
 
@@ -1132,7 +1140,7 @@ def _noting_failure():
     """Around a look at the certificate of the box: remember whether it ended in a failure."""
     try:
         yield
-    except Exception:
+    except Exception:  # notes the failure of the look, then raises again
         _look['failed'] = True
         raise
     _look['failed'] = False
@@ -1191,7 +1199,7 @@ def refresh_box_certificate():
         with _noting_failure():
             try:
                 serve_new_certificate()
-            except Exception:
+            except Exception:  # notes that the new certificate is not served, then raises again
                 _look['unserved'] = True
                 raise
     return changed
@@ -1251,7 +1259,7 @@ class AddressWatcher(threading.Thread):
                 refresh_box_certificate()
                 _look_succeeded()
                 seen = addresses
-            except Exception as error:
+            except Exception as error:  # this thread must outlive any failure
                 _log_failed_look('The certificate of the box could not be checked after its address changed', error)
                 retry_at = time.monotonic() + FAILED_LOOK_WAIT
 
@@ -1289,7 +1297,7 @@ class CertificateKeeper(threading.Thread):
             try:
                 refresh_box_certificate()
                 _look_succeeded()
-            except Exception as error:
+            except Exception as error:  # this thread must outlive any failure
                 _log_failed_look('The certificate of the box could not be checked', error)
             time.sleep(RENEWAL_CHECK_PERIOD)
 
@@ -1314,7 +1322,7 @@ def box_certificate():
     kind = _kind(certificate)
     found = dict(describe(certificate), kind=kind)
     if kind == 'box':
-        found['made_at'] = iso_time(certificate.not_valid_before + BACKDATE)
+        found['made_at'] = iso_time(valid_from(certificate) + BACKDATE)
     return found
 
 
@@ -1349,9 +1357,9 @@ def _why_refuse(certificates, key, host):
         return 'common_name_missing'
     if not _same_key(certificate, key):
         return 'key_mismatch'
-    if utc_now() < certificate.not_valid_before:
+    if utc_now() < valid_from(certificate):
         return 'not_yet_valid'
-    if utc_now() >= certificate.not_valid_after:
+    if utc_now() >= valid_until(certificate):
         return 'expired'
     with contextlib.suppress(ValueError):
         ipaddress.ip_address(host)

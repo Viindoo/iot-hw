@@ -173,14 +173,6 @@ def clock_synchronised():
     return not timex.status & _STA_UNSYNC
 
 
-def _unverified_context():
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    context.minimum_version = ssl.TLSVersion.TLSv1_2
-    context.check_hostname = False
-    context.verify_mode = ssl.CERT_NONE
-    return context
-
-
 def _context_without_dates():
     """Verifies the server of the box - authorities, name, signatures - and not the dates of its certificate."""
     context = trust.ssl_context()
@@ -243,7 +235,7 @@ def _server_time(server, verified):
     scheme, host, port = origin
     context = None
     if scheme == 'https':
-        context = _context_without_dates() if verified else _unverified_context()
+        context = _context_without_dates() if verified else trust.unverified_context()
     try:
         _status, moment = _server_answer(scheme, host, port, context)
     except ssl.SSLCertVerificationError:
@@ -397,7 +389,7 @@ def _probe(server):
     # Over https the time is read checked but for the dates first; the reach and the time are worth knowing anyway.
     contexts = [(None, False)]
     if scheme == 'https':
-        contexts = [(_context_without_dates(), True), (_unverified_context(), False)]
+        contexts = [(_context_without_dates(), True), (trust.unverified_context(), False)]
     for context, checked in contexts:
         try:
             status, moment = _server_answer(scheme, host, port, context)
@@ -445,8 +437,8 @@ class _Probes:
         :return: ``(the probe or None, whether one is under way)``
         """
         with self.lock:
-            stale = (self.result is None or self.result['server'] != server
-                     or time.monotonic() - self.finished > PROBE_FRESH)
+            other_server = self.result is None or self.result['server'] != server
+            stale = other_server or time.monotonic() - self.finished > PROBE_FRESH
             done = self.running
             if done is None and (stale or refresh):
                 done = self.running = threading.Event()
@@ -462,7 +454,7 @@ class _Probes:
         result = None
         try:
             result = _probe(server)
-        except Exception:
+        except Exception:  # this thread must outlive any failure
             _logger.exception('The self-test could not look at the server of the box')
             result = {'server': server, 'at': _now(), 'reach': {'reached': False, 'error': 'box_error'}}
         finally:
@@ -504,7 +496,7 @@ def _network():
     ssid = ''
     if access_point or 'wifi' in kinds:
         try:
-            ssid = _text(helpers.get_ssid(), 64)
+            ssid = _text(core('tools.wifi').get_current() or '', 64)
         except (OSError, subprocess.SubprocessError):
             ssid = ''
     return {
@@ -512,7 +504,7 @@ def _network():
         'address': (helpers.get_ip() or '') if interfaces else '',
         'gateway': gateway[0] if gateway else '',
         'ssid': ssid,
-        'hostname': helpers.get_hostname(),
+        'hostname': socket.gethostname(),
         'interfaces': interfaces,
         # The latest join asked from the page: {'ssid', 'result', 'at'}, None before any since the box started.
         'last_join': wifi.last_join(),
@@ -918,7 +910,7 @@ def _drivers_line():
 
 def _layer_line(state):
     seams = [{'number': seam['number'], 'feature': seam['feature'], 'state': seam['state'], 'reason': seam['reason']}
-             for seam in state['seams'] if seam['state'] not in ('applied', 'deferred')]
+             for seam in state['seams'] if seam['state'] not in ('applied', 'deferred', 'not_needed')]
     details = {'seams': seams, 'problems': state['problems']}
     if state['ok']:
         return _line('layer', OK, 'in_place')
@@ -954,7 +946,7 @@ def _lines(context):
 def _guarded(identifier, build):
     try:
         return build()
-    except Exception:
+    except Exception:  # one line of the self-test fails alone
         _logger.exception('The self-test line %s could not be worked out', identifier)
         return _line(identifier, FAILED, 'box_error', 'contact_support')
 
@@ -1074,13 +1066,13 @@ def _watch():
         if not clock_done and now - started < CLOCK_WATCH:
             try:
                 clock_done = _clock_at_start()
-            except Exception:
+            except Exception:  # this thread must outlive any failure
                 _logger.exception('The clock of the box could not be looked at')
         if now >= next_run:
             next_run = now + PERIOD
             try:
                 run(wait=CONNECT_TIMEOUT * 6)
-            except Exception:
+            except Exception:  # this thread must outlive any failure
                 _logger.exception('The self-test could not run')
         time.sleep(CLOCK_PERIOD if not clock_done and now - started < CLOCK_WATCH else min(PERIOD, 60))
 
@@ -1115,9 +1107,9 @@ def status(wait=PROBE_WAIT, refresh=False):
             'box_address': dict(browser_address(), own_name=_conf(trust.BOX_ADDRESS_KEY)),
             'trusted_certificates': trust.trusted_certificates(),
             'identity': {
-                'hostname': manager.hostname,
-                'mac_address': manager.mac_address,
-                'serial_number': manager.serial_number,
+                'hostname': socket.gethostname(),
+                'identifier': manager.identifier,
+                'mac_address': core('tools.helpers').get_mac_address(),
                 'version': manager.version,
             },
         },
@@ -1213,7 +1205,6 @@ def diagnostic():
     :rtype: tuple
     """
     page = status(wait=CONNECT_TIMEOUT * 3)
-    helpers = _helpers()
     content = {
         'generated_at': _now(),
         'status': page,
@@ -1236,7 +1227,7 @@ def diagnostic():
     for secret in _secrets():
         text = text.replace(json.dumps(secret)[1:-1], HIDDEN).replace(secret, HIDDEN)
     stamp = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
-    name = re.sub(r'[^A-Za-z0-9-]', '-', helpers.get_hostname())[:40]
+    name = re.sub(r'[^A-Za-z0-9-]', '-', socket.gethostname())[:40]
     return text, f'viindoo-iot-diagnostic-{name}-{stamp}.json'
 
 

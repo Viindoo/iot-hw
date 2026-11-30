@@ -13,17 +13,22 @@ import sys
 
 _logger = logging.getLogger(__name__)
 
-CORE = 'odoo.addons.hw_drivers'
+CORE = 'odoo.addons.iot_drivers'
 
 PENDING = 'pending'
 APPLIED = 'applied'
 DEFERRED = 'deferred'
 FAILED = 'failed'
 SKIPPED = 'skipped'
+NOT_NEEDED = 'not_needed'
 
 
 class SeamError(Exception):
     """A symbol of core is not where, or not shaped as, a seam needs it."""
+
+
+class SeamNotNeeded(SeamError):
+    """A seam has nothing to put in place on this machine: core loads none of the code it is about."""
 
 
 class Seam:
@@ -112,6 +117,20 @@ class FunctionSeam(Seam):
         raise NotImplementedError
 
 
+class Replaced(FunctionSeam):
+    """A function of `module`, taken by `build(original)`, which returns the function that takes its place."""
+
+    def __init__(self, module, name, parameters, build):
+        super().__init__()
+        self.module = module
+        self.name = name
+        self.parameters = parameters
+        self._build = build
+
+    def replacement(self, original):
+        return self._build(original)
+
+
 class PartsSeam(Seam):
     """A seam made of parts that hold or move one by one.
 
@@ -130,11 +149,14 @@ class PartsSeam(Seam):
         raise NotImplementedError
 
     def _settle_parts(self, apply):
-        moved = []
+        moved, needed = [], False
         for part in self.parts:
             error = _attempt(self.check_part, part) or (apply and _attempt(self.apply_part, part))
             if error:
                 moved.append(f'{part}: {_describe(error)}')
+                needed = needed or not isinstance(error, SeamNotNeeded)
+        if moved and not needed:
+            raise SeamNotNeeded('; '.join(moved))
         if moved:
             kept = ' - the other parts are applied' if apply and len(moved) < len(self.parts) else ''
             raise SeamError('; '.join(moved) + kept)
@@ -187,7 +209,7 @@ def load():
     for found in sorted(pkgutil.iter_modules(__path__), key=lambda module: module.name):
         try:
             importlib.import_module(f'{__name__}.{found.name}')
-        except Exception as error:
+        except Exception as error:  # a failing seam or file costs that one only
             _logger.critical(
                 'Viindoo layer integrity: the seam file %s cannot be loaded; what it provides is off on this box.',
                 found.name, exc_info=True)
@@ -205,7 +227,7 @@ def _describe(error):
 def _attempt(step, *arguments):
     try:
         step(*arguments)
-    except Exception as error:
+    except Exception as error:  # the error is the result of the step
         return error
     return None
 
@@ -229,6 +251,11 @@ def check():
 
 
 def _fail(seam, error):
+    if isinstance(error, SeamNotNeeded):
+        _integrity.states[seam.number] = (NOT_NEEDED, _describe(error))
+        _logger.info('Viindoo layer: seam %s on %s is not needed on this machine (%s)', seam.number, seam.target,
+                     _describe(error))
+        return
     _integrity.states[seam.number] = (FAILED, _describe(error))
     _logger.critical(
         'Viindoo layer integrity: seam %s on %s is not applied (%s). Off on this box: %s.',
@@ -306,9 +333,9 @@ def integrity():
     } for seam in _declared()]
     problems = [dict(problem) for problem in _integrity.problems]
     problems += [dict(_integrity.owed[number]) for number in sorted(_integrity.owed) if number not in _integrity.seams]
+    seams_stand = all(seam['state'] in (APPLIED, DEFERRED, NOT_NEEDED) for seam in seams)
     return {
-        'ok': (_integrity.in_place and _integrity.load_order_ok and not problems
-               and all(seam['state'] in (APPLIED, DEFERRED) for seam in seams)),
+        'ok': _integrity.in_place and _integrity.load_order_ok and not problems and seams_stand,
         'load_order_ok': _integrity.load_order_ok,
         'seams': seams,
         'problems': problems,

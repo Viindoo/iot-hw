@@ -20,6 +20,19 @@
 #       Both are full commit ids and the repository (default: the one this file is in) holds them. The branch is
 #       only for a candidate: a supported release never reaches this step.
 #
+#   check_release.sh image ROOT
+#       The files under ROOT - the root of a mounted image, or of a box laid out as one - keep nothing that a
+#       Viindoo box must not keep: no git command in etc/rc.local (core's runs one that moves the core tree to the
+#       head of the upstream repository at every start, with certificate checks off, which would undo the release
+#       the box follows), no SSH certificate authority (a TrustedUserCAKeys line in etc/ssh/sshd_config or a file
+#       of etc/ssh/sshd_config.d, or etc/ssh/ca.pub), and no web server path to the system logs (/odoo-logs under
+#       etc/nginx), and no handler file of the software box (a Simulated*.py file in a directory the box service
+#       loads handlers from: the iot_handlers directory of a module of core, or of viin_hw_drivers, under home; the
+#       copy of those files that the layer keeps for developers, box/dev/softbox/iot_handlers, is loaded by none): a
+#       box that serves customers has no simulated device. A software box, which leaves the file
+#       var/lib/softbox/laid-out, keeps them by design. A file that is not there keeps nothing. Every finding is
+#       printed; any finding makes it fail.
+#
 # On success it prints one "key=value" line per fact (series, release, candidate, odoo_commit, min_image,
 # and for a tag also mode, layer_commit, channel) and exits 0. On failure it says why on stderr and exits 1.
 set -o errexit
@@ -119,6 +132,40 @@ check_tag() {
     fi
 }
 
+# What an image must not keep. Each finding names the file and what it holds; the status is 1 when there is one.
+check_image() {
+    local root="${1:-}" found=0 file
+    [ -d "${root}" ] || fail "image needs the directory the image is under"
+    refuse() {
+        echo "check_release.sh: ${1#"${root%/}"/} ${2}" >&2
+        found=1
+    }
+    if [ -f "${root}/etc/rc.local" ] \
+        && grep --extended-regexp --quiet '^[[:space:]]*[^#[:space:]].*(\bgit\b|GIT_SSL_NO_VERIFY)' "${root}/etc/rc.local"; then
+        refuse "${root}/etc/rc.local" "runs git: it would move the core tree away from the release the box follows"
+    fi
+    for file in "${root}/etc/ssh/sshd_config" "${root}/etc/ssh/sshd_config.d/"*.conf; do
+        if [ -f "${file}" ] && grep --ignore-case --quiet '^[[:space:]]*TrustedUserCAKeys' "${file}"; then
+            refuse "${file}" "trusts an SSH certificate authority"
+        fi
+    done
+    if [ -e "${root}/etc/ssh/ca.pub" ]; then
+        refuse "${root}/etc/ssh/ca.pub" "is the key of an SSH certificate authority"
+    fi
+    if [ -d "${root}/etc/nginx" ]; then
+        while read -r file; do
+            refuse "${file}" "serves /odoo-logs, the system logs of the box, to the network"
+        done < <(grep --recursive --files-with-matches --extended-regexp '^[^#]*/odoo-logs' "${root}/etc/nginx" || true)
+    fi
+    if [ -d "${root}/home" ] && [ ! -e "${root}/var/lib/softbox/laid-out" ]; then
+        while read -r file; do
+            refuse "${file}" "is a simulated device of the software box: a box that serves customers has none"
+        done < <(find "${root}/home" \( -path '*/addons/*/iot_handlers/*' -o -path '*/viin_hw_drivers/iot_handlers/*' \) \
+            -name 'Simulated*.py' | sort || true)
+    fi
+    return "${found}"
+}
+
 check_candidate_step() {
     local tagged="${1:-}" head="" repository="" commit
     [ $# -eq 0 ] || shift
@@ -167,7 +214,11 @@ main() {
             shift
             check_candidate_step "$@"
             ;;
-        *) fail "usage: check_release.sh pointer [FILE] | tag TAG [--series-ref REF] [--repository DIR] | candidate-step TAGGED_COMMIT [BRANCH_HEAD] [--repository DIR]" ;;
+        image)
+            [ $# -eq 2 ] || fail "image needs the directory the image is under"
+            check_image "$2"
+            ;;
+        *) fail "usage: check_release.sh pointer [FILE] | tag TAG [--series-ref REF] [--repository DIR] | candidate-step TAGGED_COMMIT [BRANCH_HEAD] [--repository DIR] | image ROOT" ;;
     esac
 }
 

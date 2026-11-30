@@ -21,8 +21,8 @@ import common
 import services_common as box
 import wifi_common
 
-WIFI = '/hw_posbox_homepage/update_wifi'
-WIFI_CLEAR = '/hw_posbox_homepage/wifi_clear'
+WIFI = '/iot_drivers/update_wifi'
+WIFI_CLEAR = '/iot_drivers/wifi_clear'
 CREDENTIAL = 'suite-credential-wifi'
 PASSWORD = 'not-a-real-password'
 # The name of the profile of the network the box keeps, which the program that runs as the box starts looks for.
@@ -30,9 +30,7 @@ PROFILE = 'viindoo-wifi'
 START_PROGRAM = box.SYSTEM_FILES / 'usr' / 'local' / 'sbin' / 'viin-box-wifi'
 START_UNIT = box.SYSTEM_FILES / 'etc' / 'systemd' / 'system' / 'viin-box-wifi.service'
 INSTALLER = box.SYSTEM_FILES / 'apply.sh'
-# Core's script that rc.local runs as the box starts: it starts the access point of the box when the box has no
-# address.
-ACCESS_POINT_SCRIPT = 'point_of_sale/tools/posbox/configuration/wireless_ap.sh'
+# An address on the network of a site, which the box then needs no access point for.
 SITE_ADDRESS = '192.0.2.50'
 # Every sign of ASCII, then letters up to the longest password WPA takes: 63 characters.
 EVERY_SIGN = (string.punctuation + string.ascii_letters)[:63]
@@ -224,7 +222,7 @@ class TestJoinThatFails(WifiCase):
 
         self.join('Workshop', 'typed-wrong', persistent=True)
 
-        self.assertEqual(self.network.access_point_starts(), [['force']])
+        self.assertEqual(self.network.access_point_starts(), [['start', 'hostapd']])
         self.assertIsNone(self.kept())
 
     def test_join_that_fails_on_a_box_left_without_an_address_keeps_network_manager_off_the_radio_of_the_access_point(
@@ -252,7 +250,7 @@ class TestJoinThatFails(WifiCase):
 
         self.join('Workshop', 'typed-wrong', persistent=True)
 
-        self.assertEqual(self.network.access_point_starts(), [['force']])
+        self.assertEqual(self.network.access_point_starts(), [['start', 'hostapd']])
         self.assertEqual(self.kept(), ('Office', 'office-password'))
 
 
@@ -303,7 +301,7 @@ class TestJoinThatLeavesTheAddressesAsTheyWere(WifiCase):
 
         self.join('Workshop', 'typed-wrong', persistent=True)
 
-        self.assertEqual(self.network.access_point_starts(), [['force']])
+        self.assertEqual(self.network.access_point_starts(), [['start', 'hostapd']])
         self.assertEqual(common.restarts, [])
 
     def test_join_that_succeeds_restarts_the_box_service_whatever_the_box_held_before(self):
@@ -423,7 +421,7 @@ class TestWhyAJoinFailed(WifiCase):
         words = ['connection', 'up', 'id', PROFILE]
         self.assertEqual([call for call in self.network.nmcli_calls()
                           if any(call[place:place + 4] == words for place in range(len(call)))], [])
-        self.assertEqual(self.network.access_point_starts(), [['force']])
+        self.assertEqual(self.network.access_point_starts(), [['start', 'hostapd']])
 
     def test_network_kept_is_brought_up_when_a_join_fails(self):
         self.keep_earlier('Office', 'office-password')
@@ -911,7 +909,7 @@ class TestPasswordOutOfEveryCommand(WifiCase):
 
 
 class TestStartOfTheBox(unittest.TestCase):
-    """The program that runs as the box starts, before core's rc.local, with a stand-in for NetworkManager and the
+    """The program that runs as the box starts, before the box service, with a stand-in for NetworkManager and the
     radio of a box."""
 
     def setUp(self):
@@ -930,8 +928,8 @@ class TestStartOfTheBox(unittest.TestCase):
         """List what the start asked of NetworkManager and of the radio, beside what it only read."""
         return [call for call in self.network.calls() if 'show' not in call and call != ['hostname', '-I']]
 
-    def test_box_that_keeps_no_network_does_nothing_with_the_wifi(self):
-        self.network.change(networks={'Workshop': PASSWORD})
+    def test_box_that_keeps_no_network_and_has_an_address_does_nothing_with_the_wifi(self):
+        self.network.change(networks={'Workshop': PASSWORD}, addresses=SITE_ADDRESS)
 
         self.start()
 
@@ -956,6 +954,7 @@ class TestStartOfTheBox(unittest.TestCase):
 
         self.assertIsNone(self.network.world()['active'])
         self.assertFalse(self.network.held()[PROFILE]['autoconnect'])
+        self.assertEqual(self.network.access_point_starts(), [['start', 'hostapd']])
 
     def test_network_kept_the_box_is_on_already_is_not_joined_again(self):
         self.network.hold_profile(PROFILE, 'Workshop', PASSWORD)
@@ -1015,10 +1014,10 @@ class TestStartProgramIsInstalled(common.BoxStateCase):
         self.assertEqual(os.readlink(self.ENABLED) if self.ENABLED.is_symlink() else None, '../viin-box-wifi.service')
         self.assertEqual(_unit(self.INSTALLED_UNIT)['Service']['ExecStart'], str(self.INSTALLED_PROGRAM))
 
-    def test_unit_runs_once_network_manager_runs_and_before_core_decides_on_the_access_point(self):
+    def test_unit_runs_once_network_manager_runs_and_before_the_box_service_starts(self):
         unit = _unit(START_UNIT)['Unit']
 
-        self.assertIn('rc-local.service', unit.get('Before', '').split())
+        self.assertIn('odoo.service', unit.get('Before', '').split())
         self.assertIn('NetworkManager.service', unit.get('After', '').split())
 
 
@@ -1093,30 +1092,9 @@ class TestWatchRunsTheProgramInstalled(common.BoxStateCase):
         self.assertEqual([arguments for arguments, _program in asked], [f'--no-block start {self.WATCH}'])
 
 
-class TestCoreAccessPointScriptMoved(common.BoxStateCase):
-    """What the box relies on in core's access point script: a change there is reported by the seam of core's
-    routes, line by line."""
-
-    # Each line, and how an update of core might change it.
-    CHANGED_LINES = {
-        'FORCE_HOST_AP="${1}"': 'FORCE_HOST_AP="${2}"',
-        'WIRED_IP=$(hostname -I)': 'WIRED_IP=$(ip -4 -o address show dev eth0)',
-        'if [ -z "${WIRED_IP}" ] ; then': 'if [ -z "${WIRED_IP}" ] || [ -n "${FORCE_HOST_AP}" ] ; then',
-        'service hostapd restart': '/usr/sbin/hostapd -B /etc/hostapd/hostapd.conf',
-    }
-
-    def test_standalone_check_names_each_line_of_the_access_point_script_that_core_changed(self):
-        for former, later in self.CHANGED_LINES.items():
-            with self.subTest(line=former):
-                check = common.seam_check(script_changes={ACCESS_POINT_SCRIPT: {former: later}})
-
-                self.assertEqual(check.exit_code, 1, check.output)
-                self.assertIs(check.holds.get(13), False, check.output)
-                self.assertEqual(
-                    [line for line in self.CHANGED_LINES if line in check.output], [former], check.output)
-
-
-class TestCoreAccessPointScriptThatReadsTheAddressOtherwise(common.MovedSeamCase):
-    number = 13
-    script_changes = {ACCESS_POINT_SCRIPT: {'WIRED_IP=$(hostname -I)': 'WIRED_IP=$(ip -4 -o address show dev eth0)'}}
+class TestCoreAccessPointCommandsMoved(common.MovedSeamCase):
+    """What the box relies on in core's Wi-Fi module to start and stop its access point: a change there is reported
+    by the seam of the Wi-Fi owner."""
+    number = 30
+    core_changes = {'def toggle_access_point(': 'def toggle_access_point_moved('}
     other_seams = (1, 2, 3, 10, 12)

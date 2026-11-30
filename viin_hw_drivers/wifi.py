@@ -10,10 +10,9 @@ command a value is made for; the layer does not use it.
 
 /etc lives in memory on a box: a profile is lost when the box restarts, unless it is copied to the card. Keeping a
 network is that copy; forgetting it removes the copy. As the box starts, `viin-box-wifi` (a program of the box, see
-box/system) brings the profile kept up before core's rc.local runs ACCESS_POINT_SCRIPT, which starts the access
-point of the box only when the box has no address; while the box runs, `viin-box-wifi watch` brings the box back to
-the network it keeps. Neither changes the Wi-Fi while a join holds LOCK, and a join is not started while either
-holds it.
+box/system) brings the profile kept up, and starts the access point of the box only when the box has no address
+after a wait; while the box runs, `viin-box-wifi watch` brings the box back to the network it keeps. Neither changes
+the Wi-Fi while a join holds LOCK, and a join is not started while either holds it.
 """
 import fcntl
 import json
@@ -25,8 +24,6 @@ import threading
 import time
 import unicodedata
 from pathlib import Path
-
-from odoo.tools.misc import file_path
 
 from .seams import core
 
@@ -51,21 +48,7 @@ KEPT_FILES = (
     CARD / PROFILES.relative_to('/') / f'{PROFILE}.nmconnection',
     CARD / NETPLAN.relative_to('/') / f'90-NM-{PROFILE}.yaml',
 )
-# Core's script that runs as the box starts, and again, given `force`, after a join that failed: it starts the access
-# point of the box when the box has no address, and restarts the box service.
-ACCESS_POINT_SCRIPT = 'point_of_sale/tools/posbox/configuration/wireless_ap.sh'
 ACCESS_POINT = ('10.11.12.1/24', INTERFACE)
-# What the layer relies on in that script, each as a line it holds, and what the box does wrong without it.
-CORE_LINES = {
-    ACCESS_POINT_SCRIPT: {
-        'FORCE_HOST_AP="${1}"': 'a join that failed may not start the access point',
-        'WIRED_IP=$(hostname -I)': 'the box may start its access point although it joined the network it keeps',
-        'if [ -z "${WIRED_IP}" ] ; then': (
-            'the box may start its access point although it joined the network it keeps'),
-        # hostapd names the access point as it starts as a service (box/system, hostapd.service.d).
-        'service hostapd restart': 'the access point of the box may announce the name core gives it',
-    },
-}
 # Held by `viin-box-wifi`, which runs as root, while it changes the Wi-Fi of the box, and by the joins of the box page
 # from the moment the first is asked until the last one ends: a join is not started while that program holds it, and
 # that program leaves the Wi-Fi alone while a join holds it. Absent on a box where that program never ran.
@@ -197,8 +180,10 @@ def last_join():
         record = json.loads(LAST_JOIN.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         return None
-    if (isinstance(record, dict) and isinstance(record.get('ssid'), str) and record.get('result') in RESULTS
-            and isinstance(record.get('at'), (int, float))):
+    if not isinstance(record, dict):
+        return None
+    valid = isinstance(record.get('ssid'), str) and record.get('result') in RESULTS
+    if valid and isinstance(record.get('at'), (int, float)):
         return {key: record[key] for key in ('ssid', 'result', 'at')}
     return None
 
@@ -272,7 +257,7 @@ def _join(name, password, keep):
     """
     try:
         _join_alone(name, password, keep)
-    except Exception:
+    except Exception:  # a join runs on its own thread; its failure is logged
         _logger.exception('The box could not join a Wi-Fi network')
 
 
@@ -284,9 +269,8 @@ def _join_alone(name, password, keep):
     addresses_before = set(_addresses())
     from_access_point = _on_access_point()
     if from_access_point:
-        # As core's script leaves the access point before it joins.
-        _sudo('service', 'hostapd', 'stop')
-        _sudo('ip', 'address', 'del', ACCESS_POINT[0], 'dev', ACCESS_POINT[1])
+        # The box leaves its access point before it joins a network.
+        core('tools.wifi').toggle_access_point(core('tools.wifi').STOP)
         _nmcli('general', 'reload')
     _nmcli('connection', 'delete', 'id', TRIAL_PROFILE)
     result = _try(name, password, HEARING_WAIT if from_access_point else 0)
@@ -312,8 +296,7 @@ def _join_alone(name, password, keep):
             if held:
                 # In /etc alone, which lives in memory: the copy kept on the card is left as it is for the next start.
                 _nmcli('connection', 'modify', 'id', PROFILE, 'connection.autoconnect', 'no')
-            subprocess.Popen(['sudo', '-n', file_path(ACCESS_POINT_SCRIPT), 'force'], start_new_session=True,
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            core('tools.wifi').toggle_access_point(core('tools.wifi').START)
             return
         if addresses == addresses_before:
             # The join changed nothing the box page and the tills rely on: nothing is restarted.
@@ -438,10 +421,9 @@ def _keep():
         _logger.warning('The box cannot keep the Wi-Fi network it joined: the file of its profile was not found')
         return
     target, other = KEPT_FILES if source.parent == PROFILES else KEPT_FILES[::-1]
-    with helpers.writable():
-        kept = (_sudo('install', '-D', '-m', '600', '-o', 'root', '-g', 'root', str(source), str(_staged(target)))
-                and _sudo('mv', '-f', '--', str(_staged(target)), str(target)))
-        _sudo('rm', '-f', '--', str(other if kept else _staged(target)))
+    staged = _sudo('install', '-D', '-m', '600', '-o', 'root', '-g', 'root', str(source), str(_staged(target)))
+    kept = staged and _sudo('mv', '-f', '--', str(_staged(target)), str(target))
+    _sudo('rm', '-f', '--', str(other if kept else _staged(target)))
     if not kept:
         _logger.warning('The box could not keep the Wi-Fi network it joined: it keeps the one it kept before')
         return
@@ -528,35 +510,29 @@ def forget():
     :raises OSError: when the copy of the network kept cannot be removed from the card
     """
     global _forgets
-    helpers = core('tools.helpers')
     with _card:
         with _asked:
             _forgets += 1
-        with helpers.writable():
-            if not _remove_kept_files():
-                raise OSError('the Wi-Fi network the box keeps could not be removed from the card')
+        if not _remove_kept_files():
+            raise OSError('the Wi-Fi network the box keeps could not be removed from the card')
 
 
 def _remove_kept_files():
-    """Remove the copies of a kept profile from the card, the caller having made it writable; whether it could."""
+    """Remove the copies of a kept profile from the card; whether it could."""
     return _sudo('rm', '-f', '--', *(str(path) for kept in KEPT_FILES for path in (kept, _staged(kept))))
 
 
 def core_differences():
-    """What the layer relies on in core's scripts that they do not hold, each as a line of text."""
-    found = []
-    for script, lines in CORE_LINES.items():
-        try:
-            held = {line.strip() for line in Path(file_path(script)).read_text(encoding='utf-8').splitlines()}
-        except (OSError, ValueError):
-            found.append(f'core has no {script}: the box may start its access point at every start')
-            continue
-        found += [f'{script} does not hold `{line}`: {loss}' for line, loss in lines.items() if line not in held]
-    return found
+    """What the layer relies on in core's Wi-Fi module that it does not hold, each as a line of text."""
+    module = core('tools.wifi')
+    return [f'core has no tools.wifi.{name}: the box cannot start or stop its access point'
+            for name in ('toggle_access_point', 'is_access_point') if not callable(getattr(module, name, None))] + [
+        f'core has no tools.wifi.{name}: the box cannot tell the access point from a network'
+        for name in ('START', 'STOP') if not hasattr(module, name)]
 
 
 def _addresses():
-    """The addresses of the box, as core's ACCESS_POINT_SCRIPT reads them to decide on the access point."""
+    """The addresses of the box, which decide whether the box needs its access point."""
     shown = subprocess.run(['hostname', '-I'], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                            stderr=subprocess.DEVNULL, check=False)
     return shown.stdout.decode(errors='replace').split()

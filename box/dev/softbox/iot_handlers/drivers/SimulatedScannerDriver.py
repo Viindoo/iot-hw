@@ -1,7 +1,7 @@
 import json
 
-from odoo.addons.hw_drivers.driver import Driver
-from odoo.addons.hw_drivers.event_manager import event_manager
+from odoo.addons.iot_drivers.driver import Driver
+from odoo.addons.iot_drivers.event_manager import event_manager
 
 # Same name and JSON layout as the saved choice of core's keyboard driver, kept beside the scans file.
 IS_SCANNER_FILE_NAME = 'odoo-keyboard-is-scanner.conf'

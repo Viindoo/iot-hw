@@ -62,26 +62,24 @@ def seen(device):
     """
     try:
         return _Seen(device, {**device.data, BOOT_ID_KEY: BOOT_ID})
-    except Exception:
+    except Exception:  # a device whose data cannot be copied is read as it is
         return device
 
 
-def requested(request):
+def requested(data):
     """The value-request token of the action that asked to confirm this read.
 
-    :param request: core's proxy of the HTTP request under way, unbound outside one
+    :param data: the data core hands the event: the action as the page sent it, or the answer of the action, which
+        holds it as ``action_args``
     :return: the token; ``None`` for any other read
     """
     try:
-        raw = request.params.get('data') if request else None
-        if not isinstance(raw, str) or CONFIRM_KEY not in raw:
-            return None
-        data = json.loads(raw)
-    except Exception:
+        asked = data.get('action_args') if isinstance(data.get('action_args'), dict) else data
+    except AttributeError:
         return None
-    if not isinstance(data, dict) or data.get(CONFIRM_KEY) is not True:
+    if not isinstance(asked, dict) or asked.get(CONFIRM_KEY) is not True:
         return None
-    token = data.get(REQUEST_KEY)
+    token = asked.get(REQUEST_KEY)
     return token if isinstance(token, str) and token else None
 
 
@@ -106,8 +104,9 @@ def reading(device, token):
     :return: the params; ``None`` when the device holds no number
     """
     data = device.data
-    value = data.get('value')
-    if not finite_number(value):
+    # A scale of core gives its weight as `result`; a device of the layer may give `value`.
+    value = next((found for found in (data.get('result'), data.get('value')) if finite_number(found)), None)
+    if value is None:
         return None
     params = {
         'device_identifier': device.device_identifier,
@@ -127,7 +126,7 @@ def _post(params):
     if not server or not credential:
         _logger.debug('The box has no server to confirm a reading to')
         return
-    params = dict(params, token=credential, iot_mac=core('main').manager.mac_address)
+    params = dict(params, token=credential, iot_box_identifier=core('main').manager.identifier)
     body = json.dumps({'jsonrpc': '2.0', 'method': 'call', 'params': params}, allow_nan=False)
     pool = trust.pool_manager(timeout=urllib3.Timeout(total=TIMEOUT), retries=False)
     try:
@@ -144,7 +143,7 @@ def _post(params):
 def _send(params, ended):
     try:
         _post(params)
-    except Exception as error:
+    except Exception as error:  # a failed confirmation must not stop the read; the message may quote what was sent
         # The message of the error may quote what was sent.
         _logger.warning('A reading could not be confirmed to the server of the box (%s)', type(error).__name__)
     finally:
@@ -152,7 +151,7 @@ def _send(params, ended):
         ended.set()
 
 
-def confirm(device, request):
+def confirm(device, data):
     """Tell the server the value `device` holds when the action under way asked for it.
 
     Returns once the server answered, the call failed, or TIMEOUT seconds have
@@ -160,9 +159,9 @@ def confirm(device, request):
     under way counts toward TIMEOUT. A read that did not ask returns at once. A
     failure is logged, never raised.
 
-    :param request: core's proxy of the HTTP request under way
+    :param data: the data core hands the event, as `requested` reads it
     """
-    token = requested(request)
+    token = requested(data)
     if token is None:
         return
     deadline = time.monotonic() + TIMEOUT
@@ -179,12 +178,12 @@ def confirm(device, request):
         ended = threading.Event()
         try:
             threading.Thread(target=_send, args=(params, ended), name='ViinReadingConfirmation', daemon=True).start()
-        except BaseException:
+        except BaseException:  # cleans up, then raises again
             _in_flight.release()
             raise
         if not ended.wait(max(0.0, deadline - time.monotonic())):
             _logger.warning(
                 'The server of the box did not take the confirmation of a reading within %s seconds: '
                 'the reading goes to the page unconfirmed', TIMEOUT)
-    except Exception as error:
+    except Exception as error:  # a confirmation never fails the read
         _logger.warning('A reading could not be confirmed to the server of the box (%s)', type(error).__name__)

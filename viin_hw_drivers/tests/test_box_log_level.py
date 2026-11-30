@@ -6,13 +6,13 @@ import common
 
 BOX_LEVEL = 'iot-logging-root'
 SOFTWARE_LEVEL = 'iot-logging-odoo'
-PING = '/hw_posbox_homepage/ping'
+PING = '/iot_drivers/ping'
 
 
 class TestBoxWideLogLevel(common.BoxCase):
 
     def set_level(self, name, level):
-        answer = self.call('/hw_posbox_homepage/log_levels_update', name=name, value=level)
+        answer = self.call('/iot_drivers/log_levels_update', name=name, value=level)
         self.assertEqual(answer.get('status'), 'success', answer)
 
     def requests_logged_for_three_pings(self):
@@ -20,7 +20,9 @@ class TestBoxWideLogLevel(common.BoxCase):
 
         :return: how many lines the web server wrote to the log of the box for them
         """
-        import odoo
+        import odoo.http
+        import odoo.service.server
+        import odoo.tools
 
         common.serve()
         before = common.LOG_FILE.stat().st_size

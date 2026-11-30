@@ -1,7 +1,7 @@
 from threading import Lock
 
-from odoo.addons.hw_drivers.driver import Driver
-from odoo.addons.hw_drivers.event_manager import event_manager
+from odoo.addons.iot_drivers.driver import Driver
+from odoo.addons.iot_drivers.event_manager import event_manager
 
 
 class SimulatedScaleDriver(Driver):
@@ -57,7 +57,6 @@ class SimulatedScaleDriver(Driver):
         with self._device_lock:
             self._read_weight()
             self._last_sent_value = self.data['value']
-            event_manager.device_changed(self)
 
     def _start_reading_action(self, data):
         self._is_reading = True

@@ -156,7 +156,7 @@ jobs:
       - name: Build tools
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends qemu-user-static binfmt-support kpartx zerofree xz-utils rsync fdisk wget
+          sudo apt-get install --yes --no-install-recommends qemu-user-static binfmt-support kpartx zerofree xz-utils rsync fdisk wget parted e2fsprogs unzip openssh-client
       - name: A unit the image script of core reloads
         run: |
           printf '[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/bin/true\nExecReload=/bin/true\n' \

@@ -20,6 +20,13 @@ class TestStatusAndDiagnosticFile(common.BoxCase):
         named = {line['id'] for line in response.get_json()['selftest']['lines']}
         self.assertLessEqual(set(LAYERS), named)
 
+    def test_status_tells_when_this_run_of_the_box_service_began_the_same_at_each_read(self):
+        first = self.request(box.STATUS).get_json()
+        second = self.request(box.STATUS).get_json()
+
+        self.assertIsInstance(first['started'], float)
+        self.assertEqual(first['started'], second['started'])
+
     def test_status_is_not_given_to_a_page_of_another_web_site(self):
         response = self.request(box.STATUS, sent=box.FROM_ANOTHER_WEB_SITE)
 
@@ -115,8 +122,8 @@ class TestClockRoute(common.BoxCase):
         return self.call(box.CLOCK, action=action, server_url=server_url)
 
     def synchronised(self, answer):
-        return self.enterContext(mock.patch.object(common.layer('selftest'), 'clock_synchronised',
-                                                          return_value=answer))
+        return self.enterContext(mock.patch.object(
+            common.layer('selftest'), 'clock_synchronised', return_value=answer))
 
     def test_box_without_a_server_shows_the_time_of_the_server_named_to_it_and_sets_nothing(self):
         server = self.server(clock=common.utc_now() + DAY)

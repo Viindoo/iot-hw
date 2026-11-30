@@ -32,7 +32,7 @@ ACCESS_POINT_ADDRESS = '10.11.12.1'
 WEB_SERVER, BOX_SERVICE = 'web server', 'box service'
 # What the box page reads regularly while it is shown, and what its log page reads.
 STATUS = '/viin_hw/status'
-LOGS = '/hw_posbox_homepage/iot_logs'
+LOGS = '/iot_drivers/iot_logs'
 MINUTE = 60
 # How long a box without any address waits before its access point starts.
 ACCESS_POINT_AFTER = 10 * MINUTE
@@ -143,7 +143,7 @@ class TestBoxWithNoAddressOnAnyNetwork(WatchCase):
         self.assertFalse(self.network.world()['access_point_running'])
         self.watch.look(ACCESS_POINT_AFTER)
 
-        self.assertEqual(self.network.access_point_starts(), [['force']])
+        self.assertEqual(self.network.access_point_starts(), [['start', 'hostapd']])
         self.assertTrue(self.network.world()['access_point_running'])
 
     def assertSetupNetworkGoneOnceACableReturns(self):
@@ -191,7 +191,7 @@ class TestBoxWithNoAddressOnAnyNetwork(WatchCase):
         self.assertEqual(self.network.access_point_starts(), [])
         self.watch.look(500 + ACCESS_POINT_AFTER)
 
-        self.assertEqual(self.network.access_point_starts(), [['force']])
+        self.assertEqual(self.network.access_point_starts(), [['start', 'hostapd']])
 
     def test_cable_address_that_returns_starts_the_ten_minutes_anew(self):
         self.network.change(networks={}, addresses='')
@@ -204,12 +204,12 @@ class TestBoxWithNoAddressOnAnyNetwork(WatchCase):
         self.assertEqual(self.network.access_point_starts(), [])
         self.watch.look(600 + ACCESS_POINT_AFTER)
 
-        self.assertEqual(self.network.access_point_starts(), [['force']])
+        self.assertEqual(self.network.access_point_starts(), [['start', 'hostapd']])
 
 
 class TestStartOfABoxThatKeepsNoNetwork(WatchCase):
-    """`viin-box-wifi` as the box starts, just before core's script decides on the access point: that script starts it
-    unless the box has an address, and waits for none when the box keeps no network."""
+    """`viin-box-wifi` as the box starts: it starts the access point unless the box has an address, and waits for
+    none when the box has no cable."""
 
     def plug(self, carrier):
         """Plug the network cable of the box in when `carrier` is '1'."""
@@ -219,17 +219,14 @@ class TestStartOfABoxThatKeepsNoNetwork(WatchCase):
         (cables / 'eth0' / 'carrier').write_text(f'{carrier}\n')
         self.enterContext(mock.patch.object(self.watch.program, 'INTERFACES', cables))
 
-    def start_and_run_core_script(self):
-        """Run the program, then core's script as rc.local does.
+    def start_the_program(self):
+        """Run the program as the box starts.
 
         :return: how long the program took, in seconds
         """
         began = time.monotonic()
         self.watch.program.main()
-        took = time.monotonic() - began
-        subprocess.run([str(self.network.programs / 'wireless_ap.sh')], env=self.network.environment(), check=True,
-                       timeout=common.PROCESS_TIMEOUT)
-        return took
+        return time.monotonic() - began
 
     def test_box_on_a_cable_starts_no_access_point_although_the_router_gives_its_address_a_few_seconds_late(self):
         self.plug('1')
@@ -237,17 +234,96 @@ class TestStartOfABoxThatKeepsNoNetwork(WatchCase):
         router.start()
         self.addCleanup(router.cancel)
 
-        self.start_and_run_core_script()
+        self.start_the_program()
 
         self.assertFalse(self.network.world()['access_point_running'])
 
     def test_box_without_a_cable_starts_its_access_point_without_waiting(self):
         self.plug('0')
 
-        took = self.start_and_run_core_script()
+        took = self.start_the_program()
 
         self.assertTrue(self.network.world()['access_point_running'])
         self.assertLess(took, 5)
+
+
+class TestNameOfTheAccessPointTheProgramStarts(WatchCase):
+    """The access point carries the name of the Viindoo box whoever starts it, the box service or this program: the
+    program writes the name into the configuration hostapd reads, as core does, and starts the DHCP server beside
+    hostapd."""
+
+    HARDWARE_ADDRESS = 'b8:27:eb:1a:2b:3c'
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        # The name the box service gives is read from the layer it loads.
+        common.start()
+
+    def give_the_radio_an_address(self, text):
+        interfaces = Path(tempfile.mkdtemp(prefix='box-suite-interfaces-'))
+        self.addCleanup(shutil.rmtree, interfaces, ignore_errors=True)
+        (interfaces / 'wlan0').mkdir()
+        (interfaces / 'wlan0' / 'address').write_text(f'{text}\n')
+        self.enterContext(mock.patch.object(self.watch.program, 'INTERFACES', interfaces))
+        self.enterContext(mock.patch.object(common.layer('seams.network'), 'NETWORK_INTERFACES', interfaces))
+
+    def start_the_access_point_of_a_box_without_any_address(self):
+        self.network.change(networks={}, addresses='')
+        self.watch.looks(0, ACCESS_POINT_AFTER + 10)
+        self.assertEqual(self.network.access_point_starts(), [['start', 'hostapd']])
+
+    def test_access_point_the_program_starts_announces_viindoo_iot_and_the_hardware_address_of_the_radio(self):
+        self.give_the_radio_an_address(self.HARDWARE_ADDRESS)
+
+        self.start_the_access_point_of_a_box_without_any_address()
+
+        lines = self.watch.hostapd_configuration.read_text().splitlines()
+        self.assertEqual([line for line in lines if line.startswith('ssid=')], ['ssid=Viindoo-IoT-b827eb1a2b3c'])
+        self.assertIn('interface=wlan0', lines)
+        self.assertIn('channel=1', lines)
+
+    def test_access_point_started_as_the_box_starts_carries_the_name_too(self):
+        self.give_the_radio_an_address(self.HARDWARE_ADDRESS)
+
+        self.watch.program.main()
+
+        self.assertIn('ssid=Viindoo-IoT-b827eb1a2b3c\n', self.watch.hostapd_configuration.read_text())
+        self.assertEqual(self.network.access_point_starts(), [['start', 'hostapd']])
+
+    def test_name_is_the_one_the_box_service_gives_whatever_the_radio_says(self):
+        for text in (self.HARDWARE_ADDRESS, 'DC:A6:32:00:9F:E1', '', 'not an address', '00:00', 'b8:27:eb:1a:2b:3c:4d'):
+            with self.subTest(text=text):
+                self.give_the_radio_an_address(text)
+
+                self.assertEqual(self.watch.program.access_point_name(),
+                                 common.layer('seams.network').access_point_name())
+
+    def test_configuration_that_is_not_there_is_made_with_the_radio_and_the_name(self):
+        self.give_the_radio_an_address(self.HARDWARE_ADDRESS)
+        self.watch.hostapd_configuration.unlink()
+
+        self.start_the_access_point_of_a_box_without_any_address()
+
+        self.assertEqual(self.watch.hostapd_configuration.read_text(),
+                         'interface=wlan0\nchannel=1\nssid=Viindoo-IoT-b827eb1a2b3c\n')
+
+    def test_access_point_starts_even_when_its_configuration_cannot_be_written(self):
+        self.give_the_radio_an_address(self.HARDWARE_ADDRESS)
+        blocked = self.watch.hostapd_configuration.parent / 'a-file'
+        blocked.write_text('')
+        self.enterContext(mock.patch.object(self.watch.program, 'HOSTAPD_CONFIGURATION', blocked / 'hostapd.conf'))
+
+        self.start_the_access_point_of_a_box_without_any_address()
+
+        self.assertTrue(self.network.world()['access_point_running'])
+
+    def test_dhcp_server_of_the_access_point_starts_with_it(self):
+        self.start_the_access_point_of_a_box_without_any_address()
+
+        asked = [call[-3:] for call in self.network.calls() if call[-3:] == ['systemctl', 'start', 'dnsmasq']]
+        self.assertEqual(asked, [['systemctl', 'start', 'dnsmasq']])
+        self.assertTrue(self.network.world()['dnsmasq_running'])
 
 
 class TestNetworkForgotten(WatchCase):
@@ -307,7 +383,9 @@ class TestBoxOnItsAccessPoint(WatchCase):
         :param sent: the headers the browser added
         :return: the status of the HTTP answer
         """
-        import odoo
+        import odoo.http
+        import odoo.service.server
+        import odoo.tools
 
         port = 80 if way == WEB_SERVER else odoo.tools.config['http_port']
         connection = http.client.HTTPConnection('127.0.0.1', port, timeout=60, source_address=(address, 0))
@@ -333,9 +411,12 @@ class TestBoxOnItsAccessPoint(WatchCase):
         :param looked: the number of calls of the history to leave out
         :return: the calls made after those
         """
-        return [call for _at, call in self.watch.history[looked:]
-                if call[:1] == ['iw'] and 'scan' in call or call[-2:] == ['hostapd', 'stop']
-                or call[:1] == ['nmcli'] and 'up' in call]
+        def is_such_a_call(call):
+            scans = call[:1] == ['iw'] and 'scan' in call
+            joins = call[:1] == ['nmcli'] and 'up' in call
+            return scans or call[-2:] == ['hostapd', 'stop'] or joins
+
+        return [call for _at, call in self.watch.history[looked:] if is_such_a_call(call)]
 
     def assertBackOnTheNetworkKept(self):
         world = self.network.world()
@@ -543,7 +624,7 @@ class TestBoxOnItsAccessPoint(WatchCase):
         }
         for case, (arrange, serves) in cases.items():
             with self.subTest(case):
-                # A new box, never given a Wi-Fi network: core's script started the access point as the box started,
+                # A new box, never given a Wi-Fi network: the access point started as the box started,
                 # before the router gave the cable its address.
                 (self.network.profiles / f'{PROFILE}.nmconnection').unlink(missing_ok=True)
                 self.watch.card_copy.unlink(missing_ok=True)
@@ -590,8 +671,8 @@ class TestWifiHeldUntilWhatTheWatchStartedIsOver(WatchCase):
         cases = {
             'join from the access point': ({**on_access_point, 'networks': {'Workshop': PASSWORD}}, 'box service'),
             'join from the access point that fails': (
-                {**on_access_point, 'networks': {'Workshop': 'password-changed-on-the-router'}}, 'access point script'),
-            'box long without any address': ({'networks': {}, 'addresses': ''}, 'access point script'),
+                {**on_access_point, 'networks': {'Workshop': 'password-changed-on-the-router'}}, 'access point'),
+            'box long without any address': ({'networks': {}, 'addresses': ''}, 'access point'),
         }
         for case, (world, started) in cases.items():
             with self.subTest(case):

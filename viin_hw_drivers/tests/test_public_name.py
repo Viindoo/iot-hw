@@ -844,6 +844,14 @@ class TestSchedule(ViindooNameCase):
 
 class TestRequest(ViindooNameCase):
 
+    def test_box_names_itself_to_the_server_by_the_identifier_of_core(self):
+        self.named()
+
+        question = self.name_server.questions[0]
+
+        self.assertEqual(question['iot_box_identifier'], common.box_identifier())
+        self.assertNotIn('iot_mac', question)
+
     def test_request_is_for_the_given_name_alone_on_a_new_2048_bit_rsa_key_signed_with_sha256(self):
         self.named()
 
@@ -1036,8 +1044,7 @@ class TestInstall(ViindooNameCase):
                 self.assertEqual(self.managed_name(), ('', ''))
                 self.assertOwnCertificateUntouched()
 
-    def test_certificate_that_does_not_lead_to_the_authorities_of_the_box_is_not_installed_and_says_they_are_out_of_date(
-            self):
+    def test_certificate_outside_the_authorities_of_the_box_is_not_installed_and_says_they_are_out_of_date(self):
         other_root = authority('Authority the box does not carry')
         self.name_server.answers = [self.name_server.offered, self.name_server.requested_certificate(
             issuing=authority('Issuing authority the box does not carry', issuer=other_root))]

@@ -45,14 +45,15 @@ PRINTS = Path('/var/lib/softbox/prints')
 SCALE_FILE = Path('/var/lib/softbox/scale-weight')
 SCANNER = 'simulated_scanner'
 SCALE = 'simulated_scale'
-OFFICE_PRINTER = 'softbox_office'
-LABEL_PRINTER = 'softbox_zpl'
-RECEIPT_PRINTER = 'softbox_tm-m30'
+# Core lists a print queue it did not name itself only when its name says how the printer is reached.
+OFFICE_PRINTER = 'softbox_socket_office'
+LABEL_PRINTER = 'softbox_socket_zpl'
+RECEIPT_PRINTER = 'softbox_socket_tm-m30'
 
 REPOSITORY = common.LAYER_MODULE.parent
 SYSTEM_FILES = REPOSITORY / 'box' / 'system'
 GUARD = SYSTEM_FILES / 'usr' / 'local' / 'sbin' / 'viin-box-guard'
-SITE = SYSTEM_FILES / 'etc' / 'nginx' / 'sites-enabled' / 'default'
+SITE = SYSTEM_FILES / 'etc' / 'nginx' / 'conf.d' / 'iot.conf'
 RULES = SYSTEM_FILES / 'etc' / 'nginx' / 'viindoo' / 'box.conf'
 NAME_TEMPLATE = SYSTEM_FILES / 'etc' / 'nginx' / 'viindoo' / 'name.conf.template'
 BOX_DOWN_PAGE = SYSTEM_FILES / 'usr' / 'share' / 'viindoo-iot' / 'box-down.html'
@@ -60,7 +61,7 @@ POINTER_FILE = REPOSITORY / 'box-release.json'
 # The two places the box software comes from.
 LAYER_REPOSITORY = 'https://github.com/Viindoo/iot-hw.git'
 CORE_REPOSITORY = 'https://github.com/Viindoo/odoo.git'
-SERIES = '18.0'
+SERIES = '19.0'
 
 STATUS = '/viin_hw/status'
 DIAGNOSTIC = '/viin_hw/diagnostic'
@@ -69,11 +70,11 @@ DEVICE_TEST = '/viin_hw/device/test'
 USE_AS = '/viin_hw/device/use_as'
 LABEL_PRINTER_ROUTE = '/viin_hw/device/label_printer'
 UPDATE = '/viin_hw/update'
-PRINTER_ADD = '/viin_hw_homepage/printer_add'
-PAGE_DATA = '/hw_posbox_homepage/data'
-VERSION_INFO = '/hw_posbox_homepage/version_info'
-UPDATE_GIT_TREE = '/hw_posbox_homepage/update_git_tree'
-LOG_LEVELS_UPDATE = '/hw_posbox_homepage/log_levels_update'
+PRINTER_ADD = '/viin_hw/printer_add'
+PAGE_DATA = '/iot_drivers/data'
+VERSION_INFO = '/iot_drivers/version_info'
+UPDATE_GIT_TREE = '/iot_drivers/update_git_tree'
+LOG_LEVELS_UPDATE = '/iot_drivers/log_levels_update'
 
 # What a browser adds to a request that a page of another web site made it send.
 FROM_ANOTHER_WEB_SITE = {'Sec-Fetch-Site': 'cross-site', 'Origin': common.ANOTHER_WEB_SITE}
@@ -203,13 +204,38 @@ def plug(identifier, device_type='keyboard'):
     return device
 
 
+def print_server_runs():
+    """Whether the print server of the software box answers."""
+    # `lpstat -r` ends well whether the scheduler runs or not: it says which in words.
+    said = subprocess.run(['lpstat', '-r'], capture_output=True, text=True, check=False).stdout
+    return said.strip() == 'scheduler is running'
+
+
+def while_print_server_runs(condition):
+    """`condition`, which stops the wait for it as soon as the print server is gone: nothing waited for can come from
+    a print server that does not run, and a wait for each of the tests that need it would take the suite beyond its
+    time.
+
+    :raises AssertionError: when the print server does not run
+    """
+    def checked():
+        value = condition()
+        if not value and not print_server_runs():
+            raise AssertionError('The print server of the software box does not run')
+        return value
+
+    return checked
+
+
 def wait_for_devices(*identifiers, timeout=60):
     """Wait until the box started in this process has the devices `identifiers`.
 
     :return: the devices, in the order of `identifiers`
     """
     main = common.core('main')
-    common.wait_until(lambda: set(identifiers) <= set(main.iot_devices), f'the devices {identifiers}', timeout)
+    common.wait_until(
+        while_print_server_runs(lambda: set(identifiers) <= set(main.iot_devices)), f'the devices {identifiers}',
+        timeout)
     return [main.iot_devices[identifier] for identifier in identifiers]
 
 
@@ -224,7 +250,8 @@ def new_print_job(queue, before, timeout=30):
     :param before: a `print_jobs` of that queue
     :return: the content of the job
     """
-    found = common.wait_until(lambda: set(print_jobs(queue)) - set(before), f'a print job on {queue}', timeout)
+    found = common.wait_until(
+        while_print_server_runs(lambda: set(print_jobs(queue)) - set(before)), f'a print job on {queue}', timeout)
     return print_jobs(queue)[sorted(found)[-1]]
 
 
@@ -239,7 +266,7 @@ def kind_core_gives(queue):
     identifier = interface.get_identifier(None, queue)
     if identifier not in found:
         return None
-    driver = next(handler for handler in main.drivers if handler.connection_type == 'printer')
+    driver = next(handler for handler in main.drivers if handler.__name__ == 'PrinterDriver')
     return driver(identifier, found[identifier]).device_subtype
 
 
@@ -354,7 +381,7 @@ class LiveChannelServer:
                 if self.path == '/iot/setup':
                     server._note('report', params)
                     self._answer(server.channel)
-                elif self.path == '/iot/printer/status':
+                elif self.path == '/iot/box/send_websocket':
                     server._note('completion', params)
                     self._answer(True)
                 elif self.path == '/iot/log':
@@ -417,11 +444,11 @@ class LiveChannelServer:
         return Handler
 
 
-def print_command(mac, device, print_id, document):
+def print_command(identifier, device, print_id, document, number=1, action=''):
     """The message by which a server has the box print `document` (bytes) on `device`, as viin_iot sends it."""
-    return [{'message': {'type': 'iot_action', 'payload': {
-        'iotDevice': {'iotIdentifiers': [mac], 'identifiers': [{'identifier': device}]},
-        'action': '', 'print_id': print_id, 'iot_idempotent_id': f'{print_id}-once',
+    return [{'id': number, 'message': {'type': 'iot_action', 'payload': {
+        'iot_identifiers': [identifier], 'device_identifiers': [device], 'session_id': print_id,
+        'action_unique_id': print_id, 'action': action, 'print_id': print_id,
         'document': base64.b64encode(document).decode(),
     }}}]
 
@@ -501,7 +528,7 @@ def box_made_certificate(names, made_days_ago=0, lasting_days=400):
     """The `Certificate` the box makes for itself for `names`, made `made_days_ago` days ago."""
     day = datetime.timedelta(days=1)
     return common.make_certificate(
-        f'Viindoo IoT Box {common.board_serial()}', names=names,
+        f'Viindoo IoT Box {common.box_identifier()}', names=names,
         valid_from=common.utc_now() - (made_days_ago + 1) * day, valid_until=common.utc_now() + lasting_days * day)
 
 
@@ -881,7 +908,7 @@ def _changed(text, changes):
 ODOO_BIN = HOME / 'odoo' / 'odoo-bin'
 # What a box service answers once its web server runs: the route the point of sale asks to know a box is there.
 HELLO = '/hw_proxy/hello'
-EVENT_ROUTE = '/hw_drivers/event'
+EVENT_ROUTE = '/iot_drivers/event'
 
 
 class BoxService:

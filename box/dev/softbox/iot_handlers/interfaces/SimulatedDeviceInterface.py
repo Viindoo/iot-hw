@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from odoo.addons.hw_drivers.interface import Interface
+from odoo.addons.iot_drivers.interface import Interface
 
 DEVICE_FILES = {
     'scale': Path('/var/lib/softbox/scale-weight'),

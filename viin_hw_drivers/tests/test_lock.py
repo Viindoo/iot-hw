@@ -4,7 +4,6 @@ web site."""
 import contextlib
 import errno
 import ipaddress
-import json
 import logging
 import socket
 import time
@@ -13,31 +12,30 @@ from unittest import mock
 import common
 import wifi_common
 
-CERTIFICATE = '/viin_hw_homepage/certificate'
-PAIR = '/viin_hw_homepage/pair'
-UNLOCK = '/viin_hw_homepage/unlock'
-CONNECT = '/hw_posbox_homepage/connect_to_server'
-DISCONNECT = '/hw_posbox_homepage/server_clear'
-WIFI = '/hw_posbox_homepage/update_wifi'
-WIFI_CLEAR = '/hw_posbox_homepage/wifi_clear'
-LOG_LEVEL = '/hw_posbox_homepage/log_levels_update'
-RESTART = '/hw_posbox_homepage/restart_odoo_service'
-SHELL_PASSWORD = '/hw_posbox_homepage/generate_password'
+CERTIFICATE = '/viin_hw/certificate'
+PAIR = '/viin_hw/pair'
+UNLOCK = '/viin_hw/unlock'
+CONNECT = '/iot_drivers/connect_to_server'
+DISCONNECT = '/iot_drivers/server_clear'
+WIFI = '/iot_drivers/update_wifi'
+WIFI_CLEAR = '/iot_drivers/wifi_clear'
+LOG_LEVEL = '/iot_drivers/log_levels_update'
+RESTART = '/iot_drivers/restart_odoo_service'
+SHELL_PASSWORD = '/iot_drivers/generate_password'
+# The user whose password core sets when it generates one.
+SHELL_USER = 'pi'
 # The routes of core the box must not serve: the services of the vendor of core, software from elsewhere, and
 # the management of databases, which a box has none of.
 CLOSED = (
-    '/hw_posbox_homepage/save_credential',
-    '/hw_posbox_homepage/clear_credential',
-    '/hw_drivers/check_certificate',
-    '/hw_posbox_homepage/six_payment_terminal_add',
-    '/hw_posbox_homepage/six_payment_terminal_clear',
-    '/hw_posbox_homepage/enable_ngrok',
-    '/hw_proxy/perform_upgrade',
-    '/hw_proxy/perform_flashing_create_partition',
-    '/hw_proxy/perform_flashing_download_raspios',
-    '/hw_proxy/perform_flashing_copy_raspios',
-    '/hw_posbox_homepage/load_iot_handlers',
-    '/hw_posbox_homepage/clear_iot_handlers',
+    '/iot_drivers/save_credential',
+    '/iot_drivers/clear_credential',
+    '/iot_drivers/six_payment_terminal_add',
+    '/iot_drivers/six_payment_terminal_clear',
+    '/iot_drivers/enable_ngrok',
+    '/iot_drivers/disable_ngrok',
+    '/iot_drivers/is_ngrok_enabled',
+    '/iot_drivers/load_iot_handlers',
+    '/iot_drivers/data',
     '/web/database/selector',
     '/web/database/manager',
     '/web/database/create',
@@ -52,28 +50,23 @@ CLOSED = (
 PAGE_AND_LOG = (
     '/',
     '/logs',
-    '/hw_posbox_homepage/data',
-    '/hw_posbox_homepage/ping',
-    '/hw_posbox_homepage/wifi',
-    '/hw_posbox_homepage/iot_logs',
-    '/hw_posbox_homepage/log_levels',
-    '/hw_drivers/download_logs',
-    '/hw_proxy/get_version',
+    '/status',
+    '/iot_drivers/ping',
+    '/iot_drivers/wifi',
+    '/iot_drivers/iot_logs',
+    '/iot_drivers/log_levels',
+    '/iot_drivers/download_logs',
 )
 # The routes by which the pages of a server use the devices of the box from the browser of a user: to the box,
 # those pages are another web site.
 DEVICE_ROUTES = (
     '/hw_proxy/hello',
-    '/hw_proxy/handshake',
     '/hw_proxy/status_json',
-    '/hw_drivers/action',
-    '/hw_drivers/event',
-    '/hw_proxy/open_cashbox',
-    '/hw_proxy/print_receipt',
-    '/hw_proxy/print_xml_receipt',
+    '/iot_drivers/action',
+    '/iot_drivers/event',
 )
-ACTION = '/hw_drivers/action'
-EVENT = '/hw_drivers/event'
+ACTION = '/iot_drivers/action'
+EVENT = '/iot_drivers/event'
 # The header by which a box lets the pages of other web sites read what it answers.
 OTHER_SITES_MAY_READ = 'Access-Control-Allow-Origin'
 
@@ -134,13 +127,13 @@ SENT_BY_THE_PAGE_OF_THE_BOX = {'Sec-Fetch-Site': 'same-origin', 'Origin': BOX, '
 DEVICE = 'box_suite_keyboard'
 SCREEN = 'box_suite_screen'
 # The key under which core keeps the address of the screen in the configuration of the box.
-KEPT_ADDRESS = 'browser-url'
+KEPT_ADDRESS = 'browser_url'
 # The programs by which core turns a screen and closes the browser on it, and the browsers it starts there: the
 # software box has no screen.
-SCREEN_TOOLS = ('xrandr', 'sync_touchscreen.sh', 'pkill')
-BROWSERS = ('chromium', 'firefox')
+SCREEN_TOOLS = ('wlr-randr', 'sed', 'pkill', 'xdotool')
+BROWSERS = ('chromium',)
 # A page the box itself serves, at the port of the box service: not the one core shows on a screen given no other.
-PAGE_ON_THE_BOX = 'http://localhost:8069/point_of_sale/display'
+PAGE_ON_THE_BOX = 'http://localhost:8069/status/'
 SESSION = 'box-suite-session'
 SCAN = '8934567890123'
 # A moment whose second is nearly over, and one whose second begins.
@@ -150,11 +143,11 @@ _device_classes = []
 
 
 def shell_password():
-    """Read the password record of the box user.
+    """Read the password record of the shell user of the box.
 
-    :return: the shadow entry of the box user
+    :return: the shadow entry of the user whose password core sets
     """
-    return common.as_root('getent', 'shadow', common.BOX_USER).stdout
+    return common.as_root('getent', 'shadow', SHELL_USER).stdout
 
 
 def joining(network, host_name=None):
@@ -239,8 +232,9 @@ def plug_screen(case):
 
     :return: the list of browser starts, one entry per start: the arguments of the browser, the address it opens first
     """
+    common.load_core_handlers()
     main = common.core('main')
-    case.enterContext(common.without_running(*SCREEN_TOOLS))
+    case.tool_calls = case.enterContext(common.without_running(*SCREEN_TOOLS))
     starts = case.enterContext(common.without_starting(*BROWSERS))
     others = {identifier: device for identifier, device in main.iot_devices.items() if device.device_type == 'display'}
     for identifier in others:
@@ -392,9 +386,9 @@ class TestSettingsWithoutTheUnlockProof(LockedBoxCase):
     def test_shell_password_is_not_changed(self):
         password = shell_password()
 
-        response = self.request(SHELL_PASSWORD)
+        answer = self.call(SHELL_PASSWORD)
 
-        self.assertRefused(response)
+        self.assertEqual(answer, LOCKED_ANSWER)
         self.assertEqual(shell_password(), password)
 
 
@@ -444,6 +438,7 @@ class TestSettingsWithTheUnlockProof(LockedBoxCase):
         self.assertEqual(network.joined(), [('Workshop', 'not-a-real-password')])
 
     def test_wifi_is_cleared(self):
+        wifi_common.network_manager(self)
         common.store_box_configuration(wifi_ssid='Workshop')
 
         response = self.request(WIFI_CLEAR, proof=self.proof)
@@ -468,9 +463,9 @@ class TestSettingsWithTheUnlockProof(LockedBoxCase):
     def test_shell_password_is_changed(self):
         password = shell_password()
 
-        response = self.request(SHELL_PASSWORD, proof=self.proof)
+        answer = self.call(SHELL_PASSWORD, proof=self.proof)
 
-        self.assertEqual(response.status_code, 200)
+        self.assertTrue(answer.get('password'))
         self.assertNotEqual(shell_password(), password)
 
 
@@ -573,7 +568,7 @@ class DeviceCase(LockedBoxCase):
 
         :return: the answer of the box
         """
-        return self.call(ACTION, proof=proof, session_id=SESSION, device_identifier=DEVICE, data=json.dumps(action))
+        return self.call(ACTION, proof=proof, session_id=SESSION, device_identifier=DEVICE, data=action)
 
 
 class TestDeviceChoicesTheBoxKeepsWithoutTheUnlockProof(DeviceCase):
@@ -621,10 +616,11 @@ class TestDeviceUseWithoutTheUnlockProof(DeviceCase):
         self.assertEqual(self.device.asked, ['print_receipt'])
 
     def test_scan_reaches_the_page_that_listens_for_it(self):
+        since = time.time()
         self.device.data = {'value': SCAN}
         common.core('event_manager').event_manager.device_changed(self.device)
 
-        answer = self.call(EVENT, listener={'session_id': SESSION, 'devices': [DEVICE], 'last_event': 0})
+        answer = self.call(EVENT, listener={'session_id': SESSION, 'devices': [DEVICE], 'last_event': since})
 
         self.assertEqual((answer.get('device_identifier'), answer.get('value')), (DEVICE, SCAN))
 
@@ -650,7 +646,7 @@ class Screen:
             action['url'] = address[0]
         proof = proof or (self.proof if self.with_proof else None)
         self.before_the_ask = (self.shown(), kept_address())
-        return self.call(ACTION, proof=proof, session_id=SESSION, device_identifier=SCREEN, data=json.dumps(action))
+        return self.call(ACTION, proof=proof, session_id=SESSION, device_identifier=SCREEN, data=action)
 
     def shown(self):
         """Read the browser starts of the screen.
@@ -673,7 +669,7 @@ class Screen:
 class PagesTheScreenShowsWhoeverAsks:
 
     def test_screen_shows_a_page_of_the_box_itself(self):
-        for page in (PAGE_ON_THE_BOX, f'https://{socket.gethostname()}/point_of_sale/display/{SCREEN}'):
+        for page in (PAGE_ON_THE_BOX, f'https://{socket.gethostname()}/status/'):
             with self.subTest(page=page):
                 answer = self.ask_screen(page)
 
@@ -765,11 +761,11 @@ class AddressesTheScreenShowsForNoRequestWithoutTheUnlockProof:
     def test_address_of_a_setting_is_not_shown_in_any_spelling_a_browser_or_the_box_folds_to_it(self):
         self.assertNoneShown(
             f'http://localhost:8069{WIFI_CLEAR}/',
-            'http://localhost:8069//hw_posbox_homepage/wifi_clear',
-            'http://localhost:8069/hw_posbox_homepage//wifi_clear',
-            'http://localhost:8069/point_of_sale/../hw_posbox_homepage/wifi_clear',
-            'http://localhost:8069/./hw_posbox_homepage/wifi_clear',
-            'http://localhost:8069/hw_posbox_homepage/./wifi_clear',
+            'http://localhost:8069//iot_drivers/wifi_clear',
+            'http://localhost:8069/iot_drivers//wifi_clear',
+            'http://localhost:8069/point_of_sale/../iot_drivers/wifi_clear',
+            'http://localhost:8069/./iot_drivers/wifi_clear',
+            'http://localhost:8069/iot_drivers/./wifi_clear',
             f'http://localhost:8069{WIFI_CLEAR}?again=1',
             f'http://localhost:8069{WIFI_CLEAR}#top',
             f'http://LOCALHOST:8069{WIFI_CLEAR}',
@@ -869,6 +865,7 @@ class TestScreenOfABoxWithoutAServer(
 class TestBoxWithoutAServer(common.BoxCase):
 
     def test_settings_are_changed_without_a_proof(self):
+        wifi_common.network_manager(self)
         common.store_box_configuration(wifi_ssid='Workshop')
 
         cleared = self.request(WIFI_CLEAR)
@@ -883,7 +880,7 @@ class TestBoxWithoutAServer(common.BoxCase):
 
         answer = self.call(
             ACTION, session_id=SESSION, device_identifier=DEVICE,
-            data=json.dumps({'action': 'update_is_scanner', 'is_scanner': True}))
+            data={'action': 'update_is_scanner', 'is_scanner': True})
 
         self.assertIs(answer, True)
         self.assertEqual(device.asked, ['update_is_scanner'])
@@ -1022,9 +1019,9 @@ class SettingsAnotherWebSiteAsksFor(Settings):
             with self.subTest(sent=sent):
                 password = shell_password()
 
-                response = self.get(SHELL_PASSWORD, sent)
+                answer, _response = self.post(SHELL_PASSWORD, sent)
 
-                self.assertEqual(response.status_code, 403)
+                self.assertEqual(answer, OTHER_SITE_ANSWER)
                 self.assertEqual(shell_password(), password)
 
 
@@ -1091,6 +1088,7 @@ class SettingsNoOtherWebSiteAsksFor(Settings):
                 self.assertEqual(network.joined()[joins:], [('Workshop', 'not-a-real-password')])
 
     def test_wifi_is_cleared(self):
+        wifi_common.network_manager(self)
         for sent in SENT_FOR_NO_OTHER_WEB_SITE:
             with self.subTest(sent=sent):
                 common.store_box_configuration(wifi_ssid='Workshop')
@@ -1129,9 +1127,9 @@ class SettingsNoOtherWebSiteAsksFor(Settings):
             with self.subTest(sent=sent):
                 password = shell_password()
 
-                response = self.get(SHELL_PASSWORD, sent)
+                answer, _response = self.post(SHELL_PASSWORD, sent)
 
-                self.assertEqual(response.status_code, 200)
+                self.assertTrue(answer.get('password'))
                 self.assertNotEqual(shell_password(), password)
 
 
@@ -1200,12 +1198,12 @@ class TestSettingsNoOtherWebSiteAsksWithTheUnlockProof(SettingsNoOtherWebSiteAsk
 class TestSettingsThePageOfALockedBoxAsksWithoutTheUnlockProof(LockedBoxCase):
 
     def test_lock_refuses_the_page_of_the_box_every_setting(self):
-        for address in (DISCONNECT, WIFI_CLEAR, RESTART, SHELL_PASSWORD):
+        for address in (DISCONNECT, WIFI_CLEAR, RESTART):
             with self.subTest(address=address):
                 response = self.request(address, sent=SENT_BY_THE_PAGE_OF_THE_BOX, box=BOX)
 
                 self.assertRefused(response)
-        for address in (PAIR, CERTIFICATE, CONNECT, WIFI, LOG_LEVEL):
+        for address in (PAIR, CERTIFICATE, CONNECT, WIFI, LOG_LEVEL, SHELL_PASSWORD):
             with self.subTest(address=address):
                 answer = self.request(address, {}, sent=SENT_BY_THE_PAGE_OF_THE_BOX, box=BOX).get_json()
 
@@ -1310,7 +1308,7 @@ class TestOtherWebSites(common.BoxCase):
 
     def test_page_of_another_web_site_uses_a_device(self):
         device = plug_device(self)
-        asked = {'session_id': SESSION, 'device_identifier': DEVICE, 'data': json.dumps({'action': 'read_once'})}
+        asked = {'session_id': SESSION, 'device_identifier': DEVICE, 'data': {'action': 'read_once'}}
 
         response = self.request(ACTION, asked, sent=from_another_web_site(**{
             'Sec-Fetch-Site': 'cross-site', 'Referer': PAGE_OF_ANOTHER_WEB_SITE}))
@@ -1336,7 +1334,7 @@ class TestOtherWebSites(common.BoxCase):
 class TestOtherWebSitesOnALockedBox(LockedBoxCase):
 
     def test_settings_do_not_answer_another_web_site(self):
-        called_with_json = (CONNECT, WIFI, LOG_LEVEL)
+        called_with_json = (CONNECT, WIFI, LOG_LEVEL, SHELL_PASSWORD)
         for address in (CONNECT, DISCONNECT, WIFI, WIFI_CLEAR, LOG_LEVEL, RESTART, SHELL_PASSWORD):
             with self.subTest(address=address):
                 if address in called_with_json:
@@ -1370,16 +1368,182 @@ class TestWhatTheLockLetsOut(common.BoxCase):
                 self.assertNotIn(secret, log)
 
 
+ACTIONS_THAT_CHANGE_THE_SCREEN = {
+    'open': {'pos_id': 7, 'access_token': 'box-suite-token'},
+    'open_kiosk': {'pos_id': 7, 'access_token': 'box-suite-token'},
+    'close': {},
+    'rotate_screen': {'orientation': 'right'},
+}
+
+
+class ScreenActionsCase:
+    """A screen, and the actions a page may ask of it; a test class names it before its box case."""
+
+    def setUp(self):
+        super().setUp()
+        self.started = plug_screen(self)
+
+    def act(self, action, sent=None, proof=None):
+        """Ask the screen for `action` the way a page does.
+
+        :return: the answer of the box
+        """
+        data = {'action': action, **ACTIONS_THAT_CHANGE_THE_SCREEN[action]}
+        return self.request(
+            ACTION, {'session_id': SESSION, 'device_identifier': SCREEN, 'data': data}, proof=proof,
+            sent=sent).get_json()['result']
+
+    def changes(self):
+        """What the screen did since it was plugged: the browsers it started and the turns it made."""
+        return len(self.started), len([call for call in self.tool_calls if '--transform' in call])
+
+
+class TestScreenActionsOfALockedBox(ScreenActionsCase, LockedBoxCase):
+
+    def test_page_of_another_web_site_changes_nothing_of_the_screen_without_the_unlock_proof(self):
+        for action in ACTIONS_THAT_CHANGE_THE_SCREEN:
+            with self.subTest(action=action):
+                before = self.changes()
+
+                answer = self.act(action, sent=from_another_web_site())
+
+                self.assertEqual(answer, LOCKED_ANSWER)
+                self.assertEqual(self.changes(), before)
+
+    def test_page_of_the_server_of_the_box_changes_the_screen_without_the_unlock_proof(self):
+        for action in ACTIONS_THAT_CHANGE_THE_SCREEN:
+            with self.subTest(action=action):
+                before = self.changes()
+
+                answer = self.act(action, sent={'Origin': self.server_of_the_box.url})
+
+                self.assertIs(answer, True)
+                self.assertNotEqual(self.changes(), before)
+
+    def test_page_of_the_box_changes_the_screen_without_the_unlock_proof(self):
+        for action in ACTIONS_THAT_CHANGE_THE_SCREEN:
+            with self.subTest(action=action):
+                before = self.changes()
+
+                self.act(action, sent={'Origin': 'http://localhost'})
+
+                self.assertNotEqual(self.changes(), before)
+
+    def test_page_of_another_web_site_changes_the_screen_with_the_unlock_proof(self):
+        for action in ACTIONS_THAT_CHANGE_THE_SCREEN:
+            with self.subTest(action=action):
+                before = self.changes()
+
+                self.act(action, sent=from_another_web_site(), proof=self.proof)
+
+                self.assertNotEqual(self.changes(), before)
+
+    def test_page_that_names_the_server_and_another_web_site_changes_nothing(self):
+        for action in ACTIONS_THAT_CHANGE_THE_SCREEN:
+            with self.subTest(action=action):
+                before = self.changes()
+
+                answer = self.act(
+                    action, sent={'Origin': self.server_of_the_box.url, 'Referer': PAGE_OF_ANOTHER_WEB_SITE})
+
+                self.assertEqual(answer, LOCKED_ANSWER)
+                self.assertEqual(self.changes(), before)
+
+
+class TestScreenActionsOfABoxWithoutAServer(ScreenActionsCase, common.BoxCase):
+
+    def test_page_of_another_web_site_changes_nothing_of_the_screen(self):
+        for action in ACTIONS_THAT_CHANGE_THE_SCREEN:
+            with self.subTest(action=action):
+                before = self.changes()
+
+                answer = self.act(action, sent=from_another_web_site())
+
+                self.assertEqual(answer, OTHER_SITE_ANSWER)
+                self.assertEqual(self.changes(), before)
+
+    def test_page_of_the_box_changes_the_screen(self):
+        for action in ACTIONS_THAT_CHANGE_THE_SCREEN:
+            with self.subTest(action=action):
+                before = self.changes()
+
+                self.act(action, sent={'Origin': 'http://localhost'})
+
+                self.assertNotEqual(self.changes(), before)
+
+    def test_page_of_another_web_site_still_sends_a_command_to_a_printer(self):
+        device = plug_device(self)
+
+        answer = self.request(ACTION, {
+            'session_id': SESSION, 'device_identifier': DEVICE, 'data': {'action': 'print_receipt', 'receipt': ''}},
+            sent=from_another_web_site()).get_json()['result']
+
+        self.assertIs(answer, True)
+        self.assertEqual(device.asked, ['print_receipt'])
+
+
+class RestartThroughTheDeviceRoute:
+
+    def restart(self, sent=None, proof=None):
+        """Ask the box, as a page does, to restart itself through the route of the devices.
+
+        :return: the answer of the box
+        """
+        return self.request(
+            ACTION, {'session_id': SESSION, 'device_identifier': common.box_identifier(),
+                     'data': {'action': 'restart_odoo'}}, proof=proof, sent=sent).get_json().get('result')
+
+
+class TestRestartThroughTheDeviceRouteOfALockedBox(RestartThroughTheDeviceRoute, LockedBoxCase):
+
+    def test_box_is_not_restarted_without_the_unlock_proof(self):
+        answer = self.restart()
+
+        self.assertEqual(answer, LOCKED_ANSWER)
+        self.assertEqual(common.restarts, [])
+
+    def test_box_is_not_restarted_for_a_page_of_the_server_without_the_unlock_proof(self):
+        answer = self.restart(sent={'Origin': self.server_of_the_box.url})
+
+        self.assertEqual(answer, LOCKED_ANSWER)
+        self.assertEqual(common.restarts, [])
+
+    def test_box_is_restarted_with_the_unlock_proof(self):
+        self.restart(proof=self.proof)
+
+        self.assertEqual(len(common.restarts), 1)
+
+    def test_box_is_not_restarted_for_a_page_of_another_web_site_even_with_the_unlock_proof(self):
+        answer = self.restart(sent=from_another_web_site(), proof=self.proof)
+
+        self.assertEqual(answer, OTHER_SITE_ANSWER)
+        self.assertEqual(common.restarts, [])
+
+
+class TestRestartThroughTheDeviceRouteOfABoxWithoutAServer(RestartThroughTheDeviceRoute, common.BoxCase):
+
+    def test_box_is_not_restarted_for_a_page_of_another_web_site(self):
+        answer = self.restart(sent=from_another_web_site())
+
+        self.assertEqual(answer, OTHER_SITE_ANSWER)
+        self.assertEqual(common.restarts, [])
+
+    def test_box_is_restarted_when_no_page_of_another_web_site_asks(self):
+        self.restart()
+
+        self.assertEqual(len(common.restarts), 1)
+
+
 class TestCoreAddedARoute(common.MovedSeamCase):
     number = 13
-    added = '/hw_posbox_homepage/added_by_an_update'
+    added = '/iot_drivers/added_by_an_update'
     core_changes = {
-        "    @http.route('/hw_posbox_homepage/ping', auth='none', type='http', cors='*')": (
-            "    @http.route('/hw_posbox_homepage/added_by_an_update', auth='none', type='http', cors='*')\n"
+        "    @route.iot_route('/iot_drivers/ping', type='http', cors='*')": (
+            "    @route.iot_route('/iot_drivers/added_by_an_update', type='http', cors='*')\n"
             "    def added_by_an_update(self):\n"
             "        return 'served'\n"
             "\n"
-            "    @http.route('/hw_posbox_homepage/ping', auth='none', type='http', cors='*')"
+            "    @route.iot_route('/iot_drivers/ping', type='http', cors='*')"
         ),
     }
     other_seams = (1, 2, 3, 10, 12)
@@ -1389,51 +1553,43 @@ class TestCoreAddedARoute(common.MovedSeamCase):
         self.assertEqual(self.started_box()['answers'][self.added], 404)
 
 
-class TestCoreWifiRouteTakesOtherParameters(common.MovedSeamCase):
+class CoreWifiRouteMoved:
+    """Core serves its Wi-Fi route on a Raspberry Pi only: the box of the suite serves it as well."""
     number = 13
-    core_changes = {
-        '    def update_wifi(self, essid, password, persistent=False):': (
-            '    def update_wifi(self, essid, password, remember=False):'),
-    }
     other_seams = (1, 2, 3, 10, 12)
+    update_wifi = '    def update_wifi(self, essid, password):'
+
+    @classmethod
+    def changed(cls, signature):
+        return {**common.EVERY_ROUTE, cls.update_wifi: f'    def update_wifi({signature}):'}
 
 
-class TestCoreWifiRouteTakesOneMoreParameter(common.MovedSeamCase):
-    number = 13
-    core_changes = {
-        '    def update_wifi(self, essid, password, persistent=False):': (
-            '    def update_wifi(self, essid, password, persistent=False, hidden=False):'),
-    }
-    other_seams = (1, 2, 3, 10, 12)
+class TestCoreWifiRouteTakesOtherParameters(CoreWifiRouteMoved, common.MovedSeamCase):
+    core_changes = CoreWifiRouteMoved.changed('self, essid, remember')
 
 
-class TestCoreWifiRouteTakesOneParameterLess(common.MovedSeamCase):
-    number = 13
-    core_changes = {
-        '    def update_wifi(self, essid, password, persistent=False):': '    def update_wifi(self, essid, password):',
-    }
-    other_seams = (1, 2, 3, 10, 12)
+class TestCoreWifiRouteTakesOneMoreParameter(CoreWifiRouteMoved, common.MovedSeamCase):
+    core_changes = CoreWifiRouteMoved.changed('self, essid, password, hidden=False')
 
 
-class TestCoreWifiRouteTakesItsParametersInAnotherOrder(common.MovedSeamCase):
-    number = 13
-    core_changes = {
-        '    def update_wifi(self, essid, password, persistent=False):': (
-            '    def update_wifi(self, password, essid, persistent=False):'),
-    }
-    other_seams = (1, 2, 3, 10, 12)
+class TestCoreWifiRouteTakesOneParameterLess(CoreWifiRouteMoved, common.MovedSeamCase):
+    core_changes = CoreWifiRouteMoved.changed('self, essid')
+
+
+class TestCoreWifiRouteTakesItsParametersInAnotherOrder(CoreWifiRouteMoved, common.MovedSeamCase):
+    core_changes = CoreWifiRouteMoved.changed('self, password, essid')
 
 
 class TestCoreAddedADatabaseAddress(common.MovedSeamCase):
     number = 13
     added = '/web/database/added_by_an_update'
     web_changes = {
-        "    @http.route('/web/database/list', type='json', auth='none')": (
+        "    @http.route('/web/database/list', type='jsonrpc', auth='none')": (
             "    @http.route('/web/database/added_by_an_update', type='http', auth='none')\n"
             "    def added_by_an_update(self):\n"
             "        return 'served'\n"
             "\n"
-            "    @http.route('/web/database/list', type='json', auth='none')"
+            "    @http.route('/web/database/list', type='jsonrpc', auth='none')"
         ),
     }
     other_seams = (1, 2, 3, 10, 12)

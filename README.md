@@ -6,7 +6,7 @@ to a card.
 
 | Path | What it is |
 |---|---|
-| `viin_hw_drivers`, `viin_hw_homepage` | The layer: loaded before the box modules of core, it keeps the box paired to its Viindoo server, updates it and shows its page |
+| `viin_hw_drivers` | The layer: loaded before the box module of core (`iot_drivers`), it keeps the box paired to its Viindoo server, updates it and shows its page |
 | `box-release.json` | The release pointer: the release, the series, the core commit it runs, the oldest image it accepts, and whether it is a candidate |
 | `box/system` | Files the layer puts on the system of the box (web server, roll-back guard, announcement on the network) |
 | `box/install` | The installer of the layer, and the script that installs everything on a stock Raspberry Pi OS |
@@ -33,7 +33,7 @@ happen, go to [When something goes wrong](#10-when-something-goes-wrong).
 
 Every screen text in quotes is the text the box page or the Viindoo screen shows (English; the box page also
 speaks Vietnamese, with buttons at its top). The same path, with screenshots, is in the user documentation:
-[Set up and manage IoT boxes](https://viindoo.com/documentation/18.0/applications/internet-of-things/manage-iot-box.html).
+[Set up and manage IoT boxes](https://viindoo.com/documentation/19.0/applications/internet-of-things/manage-iot-box.html).
 This README gives the short version and the command lines; the documentation holds the long lists (every
 self-test line, every message).
 
@@ -42,8 +42,8 @@ self-test line, every message).
 > [the releases](https://github.com/Viindoo/iot-hw/releases) list no supported release for your series, ask Viindoo
 > support (https://viindoo.com/ticket) when one will be published.
 >
-> **User guide.** [English](https://viindoo.com/documentation/18.0/applications/internet-of-things.html) -
-> [Tiếng Việt](https://viindoo.com/documentation/18.0/vi/applications/internet-of-things.html). The Documentation
+> **User guide.** [English](https://viindoo.com/documentation/19.0/applications/internet-of-things.html) -
+> [Tiếng Việt](https://viindoo.com/documentation/19.0/vi/applications/internet-of-things.html). The Documentation
 > link of the box page opens the guide in the language of the page.
 
 ### 1. What you need
@@ -56,8 +56,8 @@ self-test line, every message).
 | A way to plug the card into your computer | A microSD slot, or a USB card reader (an SD slot works with a microSD-to-SD adapter). |
 | A network | A cable to a router that hands out addresses (DHCP) is the simplest. Wi-Fi also works (see part 4). The network must let the box reach your Viindoo server, and the box needs internet access to update itself. |
 | Your Viindoo server | Viindoo Cloud, or your own Viindoo server, with the Internet Of Things app (`viin_iot`). A person with the access right **IoT Box Creator** or **Administrator** of that app does part 5. |
-| Optional | An HDMI screen or a USB receipt printer: the box shows or prints its network address on them. Printers, scanners, scales, footswitches and screens come later; [the documentation lists](https://viindoo.com/documentation/18.0/applications/internet-of-things/manage-iot-box/prepare-hardware-and-network.html) which kinds the box drives and how to connect each. |
-| About 2 GB of free disk space on your computer | For the download. The compressed image is about 1.2 GB for the candidate listed today; the build refuses a file of 2 GiB or more. |
+| Optional | An HDMI screen or a USB receipt printer: the box shows or prints its network address on them. Printers, scanners, scales, footswitches and screens come later; [the documentation lists](https://viindoo.com/documentation/19.0/applications/internet-of-things/manage-iot-box/prepare-hardware-and-network.html) which kinds the box drives and how to connect each. |
+| About 2 GB of free disk space on your computer | For the download. The compressed image is smaller than 2 GiB: the build refuses a file of 2 GiB or more. |
 
 ### 2. Install the tools on Ubuntu 26.04
 
@@ -82,7 +82,7 @@ If you cannot use Imager, part 3 has a command-line way to write the card.
 **Find the release.** Open [the releases of this repository](https://github.com/Viindoo/iot-hw/releases).
 
 - Your series is the first part of the version of your Viindoo database (in Viindoo: **Settings > General
-  Settings**, the *About* block), for example `18.0`.
+  Settings**, the *About* block), for example `19.0`.
 - Take the **latest release of your series** that is **not** marked *Pre-release*. Its title is
   "Viindoo IoT Box `<series>` `<release>`" and its image file is `viindoo-iot-box-<series>-<release>.img.xz`. The
   most recent release on the page may belong to another series; read the title.
@@ -247,7 +247,7 @@ box record, field **Box Settings Code** in the *Advanced* group. Reading the pag
   hardware address and the serial number.
 
 Next, connect devices and assign them in the apps that use them: see the documentation pages
-[Connect and test devices](https://viindoo.com/documentation/18.0/applications/internet-of-things/manage-iot-box/connect-and-test-devices.html)
+[Connect and test devices](https://viindoo.com/documentation/19.0/applications/internet-of-things/manage-iot-box/connect-and-test-devices.html)
 and the integration pages of the IoT documentation.
 
 ### 7. Connect the POS terminals and the devices
@@ -293,9 +293,8 @@ the pause above is the time the service takes to start again.
 **Scanners.** A USB scanner (or keyboard) that is unplugged and plugged back is listed again by itself, with no
 restart; a box that starts before its screen is up lists the scanner as soon as the screen is.
 
-**Scales.** The box drives serial scales: Toledo 8217 and Adam Equipment (both from core), and UTE UPA-Q
-price-computing scales, which speak at 9600 baud. Any other serial device is named "Adam Equipment" by core. Some
-scales answer nothing while the pan is empty: if a scale is plugged in and the "Devices" section does not show it
+**Scales.** The box drives serial scales: Toledo 8217 (from core) and UTE UPA-Q price-computing scales, which speak
+at 9600 baud. Some scales answer nothing while the pan is empty: if a scale is plugged in and the "Devices" section does not show it
 under its right name, put a load on the pan and click "Restart the box"; the box finds it again. "Read weight" on a
 scale that gives no reading answers "The scale gave no weight." and says what to check: put a weight on the scale,
 check its cable and its serial settings, and, if the scale has a menu, choose the protocol its manual names.
@@ -305,7 +304,8 @@ addresses.
 
 ### 8. Updates
 
-A box follows the release channel of its series, and nothing else. It looks for a new release when it starts, every
+A box follows the release channel of its series; when its server runs another series, it looks at the release channel
+of the server's series first. It looks for a new release when it starts, every
 night, and when you click "Look for a new release" in the "Software" section. With "Update automatically" on (the
 default) it applies a new release by itself and restarts; a release that does not start well is undone by the box
 and never tried again. With it off, click "Update to `<release>`". The sentence in "Software" says where the box
@@ -327,12 +327,13 @@ pair the box again: in Viindoo open the box and click **Re-pair**, and use the n
 - In Viindoo, **IoT > Reporting > Device Logs** (or **Log IoT Box** on the box) shows what the box sends: its warnings
   and errors by default.
 - "Password for shell access" (under "Advanced") is for a technician and only when support asks; note it at once, the
-  box does not show it again.
+  box does not show it again. On a box connected to a server it lasts until the box restarts, because the box
+  sets a new random one at every start.
 
 ### 10. When something goes wrong
 
 Only the problems the box page and the server report are listed. The documentation lists every message:
-[Troubleshoot IoT boxes](https://viindoo.com/documentation/18.0/applications/internet-of-things/manage-iot-box/troubleshoot-iot-boxes.html).
+[Troubleshoot IoT boxes](https://viindoo.com/documentation/19.0/applications/internet-of-things/manage-iot-box/troubleshoot-iot-boxes.html).
 
 | What you see | What to do |
 |---|---|
@@ -359,18 +360,26 @@ If none of this helps, download the diagnostic file (part 9) and send it to Viin
 ## Build an image
 
 An image is built from a tag `box-<series>-<release>`, on a Linux machine, as root, with `kpartx`,
-`qemu-user-static`, `zerofree`, `xz-utils`, `rsync`, `fdisk`, `wget` and about 10 GB of free disk:
+`qemu-user-static`, `zerofree`, `xz-utils`, `rsync`, `fdisk`, `parted`, `e2fsprogs`, `unzip`, `openssh-client`, `wget`
+and about 10 GB of free disk:
 
     sudo box/build/build_image.sh --tag box-<series>-<release> --series-ref origin/<series>
 
-It puts core at the commit `box-release.json` names, runs the image script of core unmodified on
-the pinned operating system (`box/build/base-image.conf`), installs the layer in the image with
-`box/install/install_layer.sh`, checks what the image holds, and writes in `box-image-out/` the compressed
+It puts core at the commit `box-release.json` names, runs the image script of core
+(`addons/iot_box_image/build_image.sh`) unmodified and with no question asked on the pinned operating
+system (`box/build/base-image.conf`), installs the layer in the image with `box/install/install_layer.sh`,
+checks what the image holds, and writes in `box-image-out/` the compressed
 image, `SHA256SUMS` (the checksum of the image) and `manifest.txt` (the core and layer commits, the base system checksum, every Debian
 package and Python library). The build stops on purpose if the compressed file would reach 2 GiB, the limit of
 one file on a release page. Debian packages and Python libraries are whatever their mirrors serve that day:
-two builds are equal in function, not byte for byte. The image holds neither the third-party tunnel program
-nor the payment-terminal programs that the image script of core downloads; the installer removes them.
+two builds are equal in function, not byte for byte. The image holds none of what the image script of core
+puts there that a Viindoo box does not keep, which the installer and the system files of the layer take out:
+the third-party tunnel program and its unit, the SSH certificate authority the script makes and trusts (its key
+pair is not kept either), and the line of `rc.local` that moves the core tree to the head of the upstream
+repository at every start, with certificate checks off, which would undo the release the box follows. The image
+does not serve `/odoo-logs`, the system logs of the box, to the network either. The build stops when the
+image holds any of these (`box/build/check_release.sh image`, which the checks of every change run on the box
+suite's own box too).
 
 The build needs hosts outside Viindoo's control (the operating system download, the Debian and Python
 mirrors, and the hosts the image script of core fetches from). When one is down the build fails; no box is
@@ -383,9 +392,10 @@ failed update is repeated without it.
 
 The workflow `box-image.yml` does the same on a hosted runner when a tag `box-*` is pushed, and passes
 `--expect-mode` with the kind of release its gate decided; the script stops if its own reading of the tag
-differs. The build also stops unless the image holds `/etc/sudoers.d/010_pi-nopasswd` with exactly
-`pi ALL=(ALL) NOPASSWD: ALL` and no `/etc/sudoers.d/011_viindoo-iot-box`, and unless the password field of `pi`
-in `/etc/shadow` is exactly `!` and no backup of the password files (`/etc/shadow-`, `/etc/gshadow-`) is left. It
+differs. The build also stops unless the image holds `/etc/sudoers.d/010_pi-nopasswd` and
+`/etc/sudoers.d/010_odoo-nopasswd`, each granting exactly its user `ALL=(ALL) NOPASSWD: ALL`, and no
+`/etc/sudoers.d/011_viindoo-iot-box`, and unless the password field of `pi` in `/etc/shadow` is exactly `!` and no
+backup of the password files (`/etc/shadow-`, `/etc/gshadow-`) is left. It
 removes the SSH host keys the build made and stops unless the image holds none and enables the unit of the base
 system that makes them (`regenerate_ssh_host_keys.service`): each box makes its own at its first start. It stops
 too unless `/boot/config.txt` holds `hdmi_force_hotplug=1` under its last `[all]` section.
@@ -401,8 +411,8 @@ operating system of their own. On a freshly written Raspberry Pi OS Lite (32-bit
     sudo box/install/install_on_raspios.sh --layer-ref box-<series>-<release> --i-know-this-makes-the-machine-a-box
 
 It takes the same steps as the image build (the files and packages of the box of core, then
-`install_layer.sh`), so it replaces the network, file system and start-up files of the machine, including a
-read-only root file system. Use it only on a machine meant to become a box. A candidate release also needs
+`install_layer.sh`), so it replaces the network, file system and start-up files of the machine, among them the
+memory disks it makes of `/etc`, `/var` and `/tmp`. Use it only on a machine meant to become a box. A candidate release also needs
 `--channel refs/heads/box-candidate/<series>`; a supported release needs no channel, because a box without one
 follows `box-release/<series>`.
 
@@ -475,7 +485,7 @@ the list of people who can write to the repository.
 
 The repository owner sets up, once. GitHub matches ref patterns like `fnmatch`: `*` stands for any characters,
 `-` and `.` included, so a pattern with a `*` before the release part overlaps with others. The patterns below
-start with the series shape `[0-9][0-9].[0-9]` (a series such as `18.0`) and put no `*` before the release:
+start with the series shape `[0-9][0-9].[0-9]` (a series such as `19.0`) and put no `*` before the release:
 
 - a ruleset on `refs/heads/box-release/*`: creation, update and deletion restricted, force pushes blocked, the
   deploy key below as the only bypass (and repository administrators, for an emergency);
@@ -484,14 +494,14 @@ start with the series shape `[0-9][0-9].[0-9]` (a series such as `18.0`) and put
   `box-[0-9][0-9].[0-9]-rc.*`, which anyone who can write may create, update and deletion are blocked too;
 - the environment `box-release`: the owner as required reviewer, the secret `BOX_RELEASE_DEPLOY_KEY` (the
   private half of a deploy key with write access that is used for nothing else), and deployment refs limited
-  to the tags `box-[0-9][0-9].[0-9]-[0-9]*` and the exact names of the series branches, today `18.0` (never a
+  to the tags `box-[0-9][0-9].[0-9]-[0-9]*` and the exact names of the series branches, for example `18.0` and `19.0` (never a
   pattern such as `[0-9][0-9].[0-9]`, which a new branch of that shape would satisfy). The owner adds the name
   of a new series branch to this list only after that branch has been created and protected (the last item
   below: no deletion, pull request only), never before, since a name listed while the branch does not exist
   yet could be created by a writer first. A release name begins with a digit, an exempt
   tag's release begins with `rc.`, so no tag a writer may create can satisfy the tag pattern (checked with
-  `fnmatch.fnmatchcase` over the pattern, including `box-18.0-rc.1`, `box-18.0-rc.1-final`, `box-18.0-rc.1x`,
-  `box-18.0-rc.1-1` and every name of up to four characters of `01rc.-x9` after `box-18.0-`); and no branch a
+  `fnmatch.fnmatchcase` over the pattern, including `box-19.0-rc.1`, `box-19.0-rc.1-final`, `box-19.0-rc.1x`,
+  `box-19.0-rc.1-1` and every name of up to four characters of `01rc.-x9` after `box-19.0-`); and no branch a
   writer may create can satisfy a branch name, because the series branch exists already, so its name cannot be
   created again, and it cannot be deleted (last item below). Hence no ref a writer may create can satisfy a
   deployment ref of this environment. This relies on the tag pattern, on the exact branch names, and on the
@@ -530,5 +540,6 @@ release or tag is never changed; the fix is a new release.
 ## Public repository
 
 Nothing in this repository, its workflows, its release pages or its logs may hold a credential, an internal
-host name, a machine path or source of a private repository. The workflows use only the token GitHub gives
-each run, name its permissions, and pin every action by commit.
+host name, a machine path or source of a private repository. The workflows use the token GitHub gives each run,
+name its permissions and pin every action by commit; the one push of a release channel uses the deploy key of the
+environment `box-release`, the only secret.
