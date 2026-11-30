@@ -240,7 +240,7 @@ def read_state():
 
 
 def _store(state):
-    """Write the state file whole or not at all; the caller made the card writable."""
+    """Write the state file whole or not at all."""
     path = state_path()
     staged = path.with_name(path.name + '.new')
     with open(staged, 'w', encoding='utf-8') as file:
@@ -302,7 +302,7 @@ def change_state(change):
         layer as they are
     :raises OSError: when the file cannot be written
     """
-    with _state_lock, _state_file_lock(), _helpers().writable():
+    with _state_lock, _state_file_lock():
         state = read_state()
         change(state)
         _store(state)
@@ -446,10 +446,9 @@ def _clear_locks(tree):
 
 def _fetch(tree, repository, source, timeout):
     """Bring `source` of `repository` into the repository of `tree`, whose working tree does not move."""
-    with _helpers().writable():
-        _clear_locks(tree)
-        _git(tree, 'fetch', '--quiet', '--no-tags', '--depth=1', '--no-write-fetch-head',
-             repository, f'+{source}:{OFFERED_REF}', timeout=timeout)
+    _clear_locks(tree)
+    _git(tree, 'fetch', '--quiet', '--no-tags', '--depth=1', '--no-write-fetch-head',
+         repository, f'+{source}:{OFFERED_REF}', timeout=timeout)
 
 
 def _fetch_layer(ref, head):
@@ -707,7 +706,7 @@ def check(apply=None, again=False):
         if offer and not waits and (auto_update() if apply is None else apply):
             _activity[:] = ['applying']
             _apply(offer)
-    except Exception:
+    except Exception:  # this thread must outlive any failure
         _logger.exception('The look for a release of the box software failed')
     finally:
         del _activity[:]
@@ -764,7 +763,7 @@ def _apply(offer):
         'previous': previous,
         'target': {key: offer[key] for key in (*previous, 'candidate', 'channel', 'series')},
     }
-    with _state_lock, _helpers().writable():
+    with _state_lock:
         with _state_file_lock():
             state = read_state()
             if _trial(state):
@@ -826,7 +825,7 @@ def _runs_normally():
     """Whether the box runs as a box does: the layer in place on every seam, and the device manager of core alive."""
     integrity = seams.integrity()
     in_place = integrity['load_order_ok'] and all(
-        seam['state'] in (seams.APPLIED, seams.DEFERRED) for seam in integrity['seams'])
+        seam['state'] in (seams.APPLIED, seams.DEFERRED, seams.NOT_NEEDED) for seam in integrity['seams'])
     try:
         return in_place and seams.core('main').manager.is_alive()
     except (KeyError, AttributeError):
@@ -849,7 +848,7 @@ def _resume():
     _logger.warning('A move to another release was cut short: the box goes back to the release it ran')
     # No look for a release may start between here and the restart.
     _busy.acquire()
-    with _state_lock, _helpers().writable():
+    with _state_lock:
         if all(_COMMIT.fullmatch(previous.get(key) or '') for key in ('layer_commit', 'odoo_commit')):
             with contextlib.suppress(OSError, subprocess.SubprocessError):
                 _move(previous)
@@ -903,18 +902,18 @@ class _Keeper(threading.Thread):
     def run(self):
         try:
             _resume()
-        except Exception:
+        except Exception:  # this thread must outlive any failure
             _logger.exception('A move to another release that was cut short could not be ended')
         try:
             _look_without_server()
-        except Exception:
+        except Exception:  # this thread must outlive any failure
             _logger.exception('The first look for a release of the box could not be started')
         time.sleep(GOOD_AFTER)
         while True:
             try:
                 if _settle():
                     return
-            except Exception:
+            except Exception:  # this thread must outlive any failure
                 _logger.exception('The release on trial could not be settled')
             time.sleep(SETTLE_PERIOD)
 

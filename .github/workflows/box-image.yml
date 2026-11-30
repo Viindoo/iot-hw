@@ -128,6 +128,15 @@ jobs:
           fi
           cat "$RUNNER_TEMP/facts"
           cat "$RUNNER_TEMP/facts" >> "$GITHUB_OUTPUT"
+      # The job that publishes a candidate writes the branch its boxes follow with the token of the job, which
+      # GitHub refuses a branch or a tag at a commit that changes a workflow file when no branch of this repository
+      # holds it. Asked here, so that nothing is built for a candidate whose branch cannot be written; the tagged
+      # tree answers because this only predicts the refusal, which the publishing job meets on its own.
+      - name: The branch of a candidate can be written at its commit
+        if: steps.facts.outputs.mode == 'candidate'
+        env:
+          LAYER_COMMIT: ${{ steps.facts.outputs.layer_commit }}
+        run: bash box/build/check_release.sh candidate-held "$LAYER_COMMIT"
 
   checks:
     name: Checks of the tagged commit
@@ -156,7 +165,7 @@ jobs:
       - name: Build tools
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends qemu-user-static binfmt-support kpartx zerofree xz-utils rsync fdisk wget
+          sudo apt-get install --yes --no-install-recommends qemu-user-static binfmt-support kpartx zerofree xz-utils rsync fdisk wget parted e2fsprogs unzip openssh-client
       - name: A unit the image script of core reloads
         run: |
           printf '[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/bin/true\nExecReload=/bin/true\n' \
@@ -269,13 +278,19 @@ jobs:
           fi
           # No branch: create it. The tagged commit contains the branch head: move the branch forward to it.
           # Otherwise (the candidate does not contain the branch head) the branch stays; the image is still published.
+          write_branch() {
+            if ! "$@" > /dev/null; then
+              echo "::error::GitHub refused ${CHANNEL} at ${LAYER_COMMIT}. The token of a job may not write a branch at a commit that changes a file of .github/workflows when no branch of this repository holds it: push a branch that holds the commit, then re-run the failed jobs."
+              exit 1
+            fi
+          }
           step="$(bash box/build/check_release.sh candidate-step "$LAYER_COMMIT" ${head:+"$head"})"
           case "$step" in
             create)
-              gh api "repos/${GH_REPO}/git/refs" -f "ref=${CHANNEL}" -f "sha=${LAYER_COMMIT}" > /dev/null
+              write_branch gh api "repos/${GH_REPO}/git/refs" -f "ref=${CHANNEL}" -f "sha=${LAYER_COMMIT}"
               ;;
             advance)
-              gh api --method PATCH "repos/${GH_REPO}/git/refs/${CHANNEL#refs/}" -f "sha=${LAYER_COMMIT}" -F force=false > /dev/null
+              write_branch gh api --method PATCH "repos/${GH_REPO}/git/refs/${CHANNEL#refs/}" -f "sha=${LAYER_COMMIT}" -F force=false
               ;;
             keep)
               echo "The branch ${CHANNEL} is at ${head}, which ${LAYER_COMMIT} does not contain: the branch stays where it is."

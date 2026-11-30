@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8"/>
+        <meta http-equiv="cache-control" content="no-cache"/>
+        <meta http-equiv="pragma" content="no-cache"/>
+        <meta name="viewport" content="width=device-width,initial-scale=1"/>
+        <title>Viindoo IoT Box</title>
+        <link rel="icon" type="image/png" href="/viin_hw_drivers/static/img/icon.png"/>
+        <script src="/web/static/lib/owl/owl.js"></script>
+        <link href="/web/static/lib/bootstrap/dist/css/bootstrap.css" rel="stylesheet"/>
+        <link href="/web/static/src/libs/fontawesome/css/font-awesome.css" rel="stylesheet"/>
+{% if stylesheet %}
+        <link href="{{ stylesheet }}" rel="stylesheet"/>
+{% endif %}
+    </head>
+    <body>
+{% if app %}
+        <script src="{{ app }}" type="module"></script>
+{% endif %}
+    </body>
+</html>

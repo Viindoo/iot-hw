@@ -1,0 +1,7 @@
+# Python libraries the software box installs in a newer version than the one its operating system packages.
+# One package per line; the text after the name says why.
+
+cryptography                core reads the end date of the certificate of the box with a method that version 38 of Debian bookworm lacks
+pyopenssl                   follows the cryptography it runs with
+urllib3                     version 1.26 of Debian bookworm imports what the newer cryptography removed
+requests                    version 2.28 of Debian bookworm limits urllib3 to 1.26

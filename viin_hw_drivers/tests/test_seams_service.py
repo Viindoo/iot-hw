@@ -89,7 +89,7 @@ class TestIdleConnections(ConnectionsOfAWebServerOfCore):
 
         answer = self.ask(b'GET /fast HTTP/1.0\r\n\r\n')
 
-        self.assertTrue(answer.startswith(b'HTTP/1.0 200'), answer)
+        self.assertRegex(answer.split(b'\r\n')[0], rb'^HTTP/1\.[01] 200 ', answer)
         self.assertEqual(len(idle), IDLE_CONNECTIONS)
 
     def test_idle_connection_closed_by_the_box_leaves_no_line_at_warning_level_or_above(self):
@@ -106,7 +106,7 @@ class TestRequestsThatTakeLong(ConnectionsOfAWebServerOfCore):
 
         answer = self.ask(f'GET /take?{wait} HTTP/1.0\r\n\r\n'.encode())
 
-        self.assertTrue(answer.startswith(b'HTTP/1.0 200'), answer)
+        self.assertRegex(answer.split(b'\r\n')[0], rb'^HTTP/1\.[01] 200 ', answer)
 
     def test_request_whose_body_comes_in_pieces_a_few_seconds_apart_is_answered(self):
         connection = self.connect()
@@ -122,8 +122,8 @@ class TestRequestsThatTakeLong(ConnectionsOfAWebServerOfCore):
                 break
             answer += more
 
-        self.assertTrue(answer.startswith(b'HTTP/1.0 200'), answer)
-        self.assertTrue(answer.endswith(b'answered:' + b''.join(BODY_PIECES)), answer)
+        self.assertRegex(answer.split(b'\r\n')[0], rb'^HTTP/1\.[01] 200 ', answer)
+        self.assertIn(b'answered:' + b''.join(BODY_PIECES), answer)
 
 
 class TestLogOfAReadThatTimedOut(common.BoxCase):

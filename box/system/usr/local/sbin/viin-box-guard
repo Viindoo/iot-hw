@@ -26,10 +26,13 @@ import sys
 import time
 from pathlib import Path
 
-BOX_USER = 'pi'
+# The account whose home holds the state file: the home of the box, where the trees of the box live. The state file
+# and the trees belong to the box user, whom the guard finds from the owner of each, never from a name.
+HOME_USER = 'pi'
 # The file the software of the box keeps about its releases. Its record `trial` is the whole contract between
 # that software and this guard, across releases: `phase`, `starts`, `trees`, `previous`, `target`. The guard
-# keeps three keys of its own in it: `start`, the name of the start it counted last, `watched` and `stopped_at`.
+# keeps four keys of its own in it: `start`, the name of the start it counted last, `watched`, `stopped_at` and
+# `stopped_boot`, the moment of the last clean stop on the clock of its boot and the boot it was in.
 STATE_FILE = 'viin-box-state.json'
 # The box software and this guard both read, change and write the state file, each in its own process. Each
 # takes this lock for the whole of it, so that neither writes back a copy the other has made stale. It lives
@@ -41,11 +44,14 @@ APPLYING, APPLIED = 'applying', 'applied'
 MAX_STARTS = 3
 # Longer than the software needs to start and to run the two minutes after which it marks a release good.
 WATCH_AFTER = 300
-# A start that follows a clean stop this closely is the second half of a restart somebody asked for.
+# A start that follows a clean stop this closely, in the same boot, is the second half of a restart somebody asked
+# for. The clock is the one of the boot: it starts again at each boot, so the boot is kept with the moment.
 RESTART_WITHIN = 30
+BOOT_ID_FILE = '/proc/sys/kernel/random/boot_id'
 SERVICE = 'odoo.service'
 APPLY_SCRIPT = 'box/system/apply.sh'
-# The card of a box is read-only; the second path leads to it under the directories that live in memory.
+# The card of a box is writable, and /etc, /var and /tmp live in memory; the second path leads to the card under them.
+# A card found mounted read-only (an image that came from an older release) is opened for the block and closed again.
 CARD = ('/', '/root_bypass_ramdisks')
 PRINTERS = '/root_bypass_ramdisks/etc/cups'
 TIMEOUT = 600
@@ -58,9 +64,9 @@ def log(message):
 
 def state_path():
     try:
-        home = pwd.getpwnam(BOX_USER).pw_dir
+        home = pwd.getpwnam(HOME_USER).pw_dir
     except KeyError:
-        home = f'/home/{BOX_USER}'
+        home = f'/home/{HOME_USER}'
     return Path(home, STATE_FILE)
 
 
@@ -232,6 +238,14 @@ def undo(state, trial, starts):
     state.update(rolled_back=undone, trial=None)
 
 
+def boot_id():
+    """The name of this boot, empty when the system does not tell it."""
+    try:
+        return Path(BOOT_ID_FILE).read_text(encoding='ascii').strip()
+    except (OSError, ValueError):
+        return ''
+
+
 def before_start():
     start = ''
     with state_lock():
@@ -248,7 +262,7 @@ def before_start():
                     log(f'the move to release {release} was cut short: the box goes back to the release it ran')
                 elif trial.get('phase') == APPLIED:
                     starts = int(trial.get('starts') or 0) + 1 - asked_restart(trial)
-                    trial.update(starts=starts, watched=False, stopped_at=None)
+                    trial.update(starts=starts, watched=False, stopped_at=None, stopped_boot=None)
                     if starts >= MAX_STARTS:
                         undo(state, trial, starts)
                         log(f'release {release} was not marked good in {MAX_STARTS - 1} starts: '
@@ -273,10 +287,11 @@ def stopped():
     with state_lock():
         state = read_state()
         trial = state.get('trial')
-        if (not isinstance(trial, dict) or trial.get('phase') != APPLIED
-                or os.environ.get('SERVICE_RESULT') != 'success'):
+        applied = isinstance(trial, dict) and trial.get('phase') == APPLIED
+        if not applied or os.environ.get('SERVICE_RESULT') != 'success':
             return
-        trial.update(watched=False, stopped_at=None if trial.get('watched') else time.monotonic())
+        trial.update(watched=False, stopped_at=None if trial.get('watched') else time.monotonic(),
+                     stopped_boot=boot_id())
         with card_open():
             write_state(state)
 
@@ -288,6 +303,9 @@ def asked_restart(trial):
     """
     stopped_at = trial.get('stopped_at')
     if not isinstance(stopped_at, (int, float)) or int(trial.get('starts') or 0) < 1:
+        return 0
+    # A stop in the boot before this one is a box that was shut down, not a service somebody restarted.
+    if trial.get('stopped_boot') != boot_id():
         return 0
     return int(0 <= time.monotonic() - stopped_at < RESTART_WITHIN)
 

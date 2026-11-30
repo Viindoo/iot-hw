@@ -17,7 +17,7 @@ import services_common as box
 SERIES = box.SERIES
 CANDIDATE_CHANNEL = f'box-candidate/{SERIES}'
 RELEASE_CHANNEL = f'refs/heads/{box.release_channel(SERIES)}'
-OTHER_SERIES = '19.0'
+OTHER_SERIES = '20.0'
 OTHER_RELEASE_CHANNEL = f'refs/heads/{box.release_channel(OTHER_SERIES)}'
 # The lock the box software and the roll-back guard (two processes) both take around a change of the state file.
 STATE_LOCK_FILE = '/tmp/viin-box-state.lock'
@@ -649,6 +649,19 @@ class TestRollBackGuard(common.BoxStateCase):
         self.assertEqual(list(self.releases.heads()), self.target)
         self.assertEqual(self.stored()['trial']['starts'], 1)
 
+    def test_start_after_a_shutdown_is_a_start_however_soon_the_box_was_shut_down_after_its_boot(self):
+        self.store(trial=self.trial)
+        box.run_guard()
+        box.run_guard('--stopped', env={'SERVICE_RESULT': 'success'})
+        state = self.stored()
+        # The stop is the one of the boot before this one: the clock it was read on started again at this boot.
+        state['trial']['stopped_boot'] = 'the-boot-before-this-one'
+        self.store(**state)
+
+        box.run_guard()
+
+        self.assertEqual(self.stored()['trial']['starts'], 2)
+
 
 class TestReleaseChannel(common.BoxStateCase):
     """The release channel of a series is the branch a published release moves: the box follows nothing else."""
@@ -885,12 +898,12 @@ class TestReleaseRulesOfTheGateAndOfTheBox(common.BoxCase):
         common.start()
         # (release, series, the gate accepts it): the box takes every case below, it is more lenient than the gate.
         cases = {
-            'supported release starting with a letter': ('v1.0', '18.0', False),
+            'supported release starting with a letter': ('v1.0', '19.0', False),
             'supported series of one digit': ('1.0', '8.0', False),
             'supported series of three digits': ('1.0', '118.0', False),
             'supported series with two digits after the dot': ('1.0', '18.10', False),
-            'supported release and series of the usual shape': ('1.0', '18.0', True),
-            'candidate whose release starts with a letter': ('rc.1', '18.0', True),
+            'supported release and series of the usual shape': ('1.0', '19.0', True),
+            'candidate whose release starts with a letter': ('rc.1', '19.0', True),
             'candidate of a series of one digit': ('rc.1', '8.0', True),
         }
         for case, (release, series, gate_accepts) in cases.items():

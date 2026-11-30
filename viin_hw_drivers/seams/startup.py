@@ -4,7 +4,7 @@ import logging
 import sys
 import threading
 
-from . import CORE, FunctionSeam, Seam, SeamError, register
+from . import CORE, FunctionSeam, PartsSeam, Replaced, Seam, SeamError, core, register
 
 _logger = logging.getLogger(__name__)
 
@@ -99,7 +99,9 @@ class PairingCodeThread(Seam):
     def check(self):
         if PAIRING_CODE_MODULE not in sys.modules:
             raise SeamError(f'{PAIRING_CODE_MODULE} is not loaded')
-        if not self._threads():
+        # Core starts its pairing thread on a box and on Windows; on any other machine, the software box included,
+        # it starts none.
+        if not self._threads() and not core('tools.system').IS_TEST:
             raise SeamError(f'the gate holds no thread of {PAIRING_CODE_MODULE}')
 
     def apply(self):
@@ -126,7 +128,7 @@ def set_update_check(check):
 def _run_update_check(check):
     try:
         check()
-    except Exception:
+    except Exception:  # this thread must outlive any failure
         _logger.exception('The update check of the box failed')
     finally:
         _update_check_runs.release()
@@ -135,12 +137,13 @@ def _run_update_check(check):
 @register
 class UpdateCheck(FunctionSeam):
     number = 3
-    module = f'{CORE}.tools.helpers'
+    module = f'{CORE}.tools.upgrade'
     name = 'check_git_branch'
+    parameters = ('server_url',)
     feature = 'the box never follows the code branch of its server, and takes its software from Viindoo only'
 
     def replacement(self, original):
-        def check_git_branch():
+        def check_git_branch(server_url=None):
             if not _update_check:
                 _logger.debug('No update check is installed on this box')
             elif _update_check_runs.acquire(blocking=False):
@@ -148,29 +151,51 @@ class UpdateCheck(FunctionSeam):
                     threading.Thread(
                         target=_run_update_check, args=(_update_check[0],), name='ViinUpdateCheck', daemon=True,
                     ).start()
-                except Exception:
+                except Exception:  # the check can be asked for again
                     _update_check_runs.release()
                     _logger.exception('The update check of the box could not be started')
 
         return check_git_branch
 
 
-# What core's certificate status makes of the answer: it reports the text, as it does for a certificate it cannot get.
-NO_VENDOR_CERTIFICATE = 'The box does not ask the vendor of core for a certificate'
+CERTIFICATES = f'{CORE}.tools.certificate'
+
+
+def _no_certificate_download(_original):
+    def download_odoo_certificate(retry=0):
+        _logger.debug('The box does not ask the vendor of core for a certificate')
+
+    return download_odoo_certificate
+
+
+def _no_certificate_report(_original):
+    def inform_database(ssl_certificate_end_date, server_url=None):
+        _logger.debug('The box does not report the end date of its certificate to its server by the route of core')
+
+    return inform_database
 
 
 @register
-class VendorCertificate(FunctionSeam):
+class VendorCertificate(PartsSeam):
     number = 18
-    module = f'{CORE}.tools.helpers'
-    name = 'load_certificate'
+    target = f'{CERTIFICATES}.download_odoo_certificate and inform_database'
     feature = ('the box never sends the credential of a database - the identifier and the contract code core '
-               'keeps when a box connects - to the certificate service of the vendor of core')
+               'keeps when a box connects - to the certificate service of the vendor of core, and never sends '
+               'its server a certificate report the server has no route for')
 
-    def replacement(self, original):
-        """Replaced outright: the function has no other work than that request."""
-        def load_certificate():
-            _logger.debug('%s', NO_VENDOR_CERTIFICATE)
-            return NO_VENDOR_CERTIFICATE
+    def __init__(self):
+        self._replaced = {replaced.name: replaced for replaced in (
+            Replaced(CERTIFICATES, 'download_odoo_certificate', ('retry',), _no_certificate_download),
+            Replaced(CERTIFICATES, 'inform_database', ('ssl_certificate_end_date', 'server_url'),
+                     _no_certificate_report),
+        )}
 
-        return load_certificate
+    @property
+    def parts(self):
+        return tuple(self._replaced)
+
+    def check_part(self, part):
+        self._replaced[part].check()
+
+    def apply_part(self, part):
+        self._replaced[part].apply()

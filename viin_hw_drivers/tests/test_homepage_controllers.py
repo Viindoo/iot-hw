@@ -9,12 +9,14 @@ import services_common as box
 
 CREDENTIAL = 'suite-credential-homepage'
 PAGES = ('/', '/logs')
+STATUS = '/viin_hw/status'
+CORE_PAGE_DATA = '/iot_drivers/data'
 # What the page data of core holds for the services of the vendor of core: its pairing, its customer, a terminal.
 VENDOR_KEYS = {'pairing_code', 'db_uuid', 'enterprise_code', 'six_terminal'}
 BOX_LOGGER = 'iot-logging-root'
 SOFTWARE_LOGGER = 'iot-logging-odoo'
-DEVICE_ROUTE = '/hw_drivers/action'
-SETTING_ROUTE = '/hw_posbox_homepage/update_wifi'
+DEVICE_ROUTE = '/iot_drivers/action'
+SETTING_ROUTE = '/iot_drivers/update_wifi'
 NAME = 'k3x9.iot.viindoo.example'
 # What a browser asks before a public page may call a device of a private network.
 PREFLIGHT = {
@@ -52,19 +54,22 @@ class TestIconOfTheTab(common.BoxCase):
 
 class TestPageData(common.BoxCase):
 
-    def data(self):
-        return self.request(box.PAGE_DATA).get_json()
+    def status(self):
+        return self.request(STATUS).get_json()
 
-    def test_page_data_holds_nothing_of_the_services_of_the_vendor_of_core(self):
-        self.assertEqual(VENDOR_KEYS & set(self.data()), set())
+    def test_page_data_of_core_is_not_served(self):
+        self.assertEqual(self.request(CORE_PAGE_DATA).status_code, 404)
 
-    def test_page_data_carries_the_self_test_of_the_box(self):
-        lines = self.data().get('viindoo', {}).get('selftest', {}).get('lines', [])
+    def test_status_holds_nothing_of_the_services_of_the_vendor_of_core(self):
+        self.assertEqual(VENDOR_KEYS & set(self.status()), set())
+
+    def test_status_carries_the_self_test_of_the_box(self):
+        lines = self.status()['selftest']['lines']
 
         self.assertIn('network', {line['id'] for line in lines})
 
-    def test_page_data_offers_no_box_wide_debug_level_and_keeps_it_for_the_box_software(self):
-        offered = self.data()['viindoo']['offered_log_levels']
+    def test_status_offers_no_box_wide_debug_level_and_keeps_it_for_the_box_software(self):
+        offered = self.status()['offered_log_levels']
 
         self.assertNotIn('debug', offered['root'])
         self.assertIn('warning', offered['root'])
@@ -163,12 +168,15 @@ class TestVersionAndUpdateRoutes(common.BoxCase):
         self.assertEqual(answer.get('reason'), box.LOCKED)
         self.assertEqual(commands, [])
 
-    def test_update_route_starts_the_viindoo_update_with_the_unlock_proof_and_nothing_of_core(self):
+    def test_update_route_starts_the_viindoo_update_with_the_unlock_proof_and_asks_viindoo_repositories_only(self):
         # A server on another series: what makes core's own update move the box to the branch of that series.
         self.box_with_server(CREDENTIAL, kind=box.ServerOfASeries, series='17.0')
         _answer, proof = self.unlock(box.settings_code(CREDENTIAL))
 
-        with box.git_commands() as commands, common.without_running('posbox_update.sh') as update_of_core:
+        # Core's own update is git commands against the remote `origin` of its tree, which follows the branch of the
+        # series of the server (it does nothing in the software box, which core takes for a test server): the
+        # remotes the box asks are the two repositories of Viindoo and no other.
+        with box.git_commands() as commands:
             answer = self.call(box.UPDATE_GIT_TREE, proof=proof)
             self.wait_for_the_look()
 
@@ -176,7 +184,6 @@ class TestVersionAndUpdateRoutes(common.BoxCase):
         remotes = self.remotes_asked(commands)
         self.assertTrue(remotes)
         self.assertLessEqual(set(remotes), {box.LAYER_REPOSITORY, box.CORE_REPOSITORY})
-        self.assertEqual(update_of_core, [])
 
     def test_update_route_does_not_answer_a_page_of_another_web_site_even_with_the_unlock_proof(self):
         self.box_with_server(CREDENTIAL)
@@ -190,6 +197,11 @@ class TestVersionAndUpdateRoutes(common.BoxCase):
 
 
 class TestNetworkPrinter(common.BoxCase):
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        common.load_core_handlers()
 
     def add(self, proof=None, **printer):
         answer = self.call(box.PRINTER_ADD, proof=proof, **printer)

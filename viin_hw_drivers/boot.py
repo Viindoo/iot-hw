@@ -19,10 +19,10 @@ import sys
 _logger = logging.getLogger(__name__)
 
 PACKAGE = 'odoo.addons.viin_hw_drivers'
-CORE = 'odoo.addons.hw_drivers'
-HOMEPAGE = 'viin_hw_homepage'
-# The seam the home page module declares in the file that closes and locks the routes of core.
+CORE = 'odoo.addons.iot_drivers'
+# The seam declared by the file that closes and locks the routes of core, and the file that declares it.
 CORE_ROUTES_SEAM = 13
+ROUTES_FILE = 'controllers.routes'
 # Two threads that import the USB package at once (the device thread of core and the receipt printer module of
 # core) can each be handed a half-loaded module and both lose it: imported once before core's threads run, it is whole.
 USB_LIBRARY = 'usb.core'
@@ -37,14 +37,14 @@ def start():
     problems = []
     try:
         _reset_if_asked()
-    except Exception as error:
+    except Exception as error:  # the box starts whatever a step of the layer raises
         _logger.critical(
             'Viindoo layer integrity: the reset file of the card could not be looked for, or not honoured',
             exc_info=True)
         problems.append(('reset file', f'{type(error).__name__}: {error}'))
     try:
         _start(problems)
-    except Exception as error:
+    except Exception as error:  # the box starts whatever a step of the layer raises
         _logger.critical('Viindoo layer integrity: the layer could not be put in place', exc_info=True)
         _report_unfinished(error)
 
@@ -53,7 +53,7 @@ def _report_unfinished(error):
     """Record in the state of the layer that the gate did not run to its end."""
     try:
         _part('seams').report_problem('gate', f'{type(error).__name__}: {error}')
-    except Exception:
+    except Exception:  # the box starts whatever a step of the layer raises
         _logger.critical('Viindoo layer integrity: the state of the layer cannot be recorded', exc_info=True)
 
 
@@ -63,31 +63,17 @@ def _reset_if_asked():
     if marker is None:
         return
     # Core, when it is loaded already, has read its configuration: only its own helpers can make it read again.
-    pairing.reset(sys.modules.get(f'{CORE}.tools.helpers') or _core_helpers_alone(), marker)
+    pairing.reset(sys.modules.get(f'{CORE}.tools.helpers') or _part('configuration'), marker)
     _logger.warning(
         'Viindoo layer: %s was found on the card; this box forgot its server, its lock and the certificates '
         'it trusted', marker.name)
-
-
-def _core_helpers_alone():
-    """Core's helper module, loaded without importing core.
-
-    Importing core reads its configuration and prepares its threads; the reset must come before that.
-    """
-    from odoo.tools.misc import file_path
-
-    spec = importlib.util.spec_from_file_location(
-        'viin_hw_drivers_core_helpers', file_path('hw_drivers/tools/helpers.py'))
-    helpers = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(helpers)
-    return helpers
 
 
 def _start(problems):
     seams = _part('seams')
     for source, message in problems:
         seams.report_problem(source, message)
-    _guarded(seams, HOMEPAGE, _expect_homepage, seams)
+    _guarded(seams, ROUTES_FILE, _expect_routes, seams)
     _guarded(seams, 'real-time limit', _lift_real_time_limit)
     gate = _thread_gate(seams)
     in_order = CORE not in sys.modules
@@ -108,7 +94,8 @@ def _start(problems):
         _load_files(seams)
         _guarded(seams, 'USB library', _import_usb_library)
         _guarded(seams, 'page use', lambda: _part('page_use').begin())
-        _guarded(seams, 'box certificate', _keep_certificate, restart_web_server=not in_order)
+        _guarded(seams, 'box certificate', _keep_certificate,
+                 restart_web_server=not in_order or _core_leaves_web_server())
     finally:
         if gate:
             gate.close()
@@ -142,7 +129,7 @@ def _thread_gate(seams):
     """
     try:
         return _part('seams.startup').gate
-    except Exception as error:
+    except Exception as error:  # the box starts whatever a step of the layer raises
         _logger.critical(
             'Viindoo layer integrity: the threads of core cannot be held; they start before the layer is in place.',
             exc_info=True)
@@ -150,22 +137,14 @@ def _thread_gate(seams):
         return None
 
 
-def _expect_homepage(seams):
-    """Count the layer as incomplete until its home page module has closed and locked the routes of core.
+def _expect_routes(seams):
+    """Count the layer as incomplete until the file that closes and locks the routes of core has been loaded.
 
-    Without that module every route of core is served as core serves it, on a box that has a server too.
+    Without it every route of core is served as core serves it, on a box that has a server too.
     """
-    import odoo
-
-    lacking = 'no route of the box software is closed or locked on this box'
-    spec = importlib.util.find_spec(f'odoo.addons.{HOMEPAGE}') if HOMEPAGE in odoo.conf.server_wide_modules else None
-    if spec and spec.has_location:
-        seams.expect(CORE_ROUTES_SEAM, HOMEPAGE, f'not loaded: {lacking}')
-    else:
-        _logger.critical(
-            'Viindoo layer integrity: %s is not among server_wide_modules, or not on the addons path: %s.',
-            HOMEPAGE, lacking)
-        seams.report_problem(HOMEPAGE, f'not among server_wide_modules, or not on the addons path: {lacking}')
+    seams.expect(
+        CORE_ROUTES_SEAM, ROUTES_FILE.replace('.', '/') + '.py',
+        'not loaded: no route of the box software is closed or locked on this box')
 
 
 def _thread_label(thread):
@@ -176,7 +155,7 @@ def _guarded(seams, source, step, *args, **kwargs):
     """Run one step of the start; what fails is logged and recorded, and the start goes on."""
     try:
         step(*args, **kwargs)
-    except Exception as error:
+    except Exception as error:  # the box starts whatever a step of the layer raises
         _logger.critical('Viindoo layer integrity: %s failed; the box starts without it.', source, exc_info=True)
         seams.report_problem(source, f'{type(error).__name__}: {error}')
 
@@ -191,7 +170,9 @@ def _load_files(seams):
              if not found.ispkg and found.name != 'boot']
     _guarded(seams, 'controllers', lambda: names.extend(
         f'controllers.{found.name}' for found in pkgutil.iter_modules(_part('controllers').__path__)))
-    for name in sorted(names):
+    # Odoo gives the last word on a route to the controller defined last: no other file may open what the routes file
+    # closes.
+    for name in [*sorted(set(names) - {ROUTES_FILE}), ROUTES_FILE]:
         _guarded(seams, f'{name.replace(".", "/")}.py', _part, name)
 
 
@@ -203,26 +184,23 @@ def _import_usb_library():
         _logger.warning('Viindoo layer: the USB library %s is not installed; core finds no USB device', USB_LIBRARY)
 
 
+def _core_leaves_web_server():
+    """Whether core starts no web server on this machine: it starts one on a box only."""
+    system = sys.modules.get(f'{CORE}.tools.system')
+    return bool(system and system.IS_TEST)
+
+
 def _keep_certificate(restart_web_server):
     trust = _part('trust')
     try:
         if restart_web_server:
             trust.refresh_box_certificate()
         else:
-            # Core restarts the web server as its first act, once its threads are let go.
+            # Core restarts the web server as its first act, once its threads are let go; on a machine that is not a
+            # box it does not, and the layer does.
             trust.ensure_box_certificate()
     finally:
         trust.CertificateKeeper(after_core_starts_web_server=not restart_web_server).start()
-
-
-def _load_layer_modules(seams):
-    """Import the other modules of the layer that the configuration loads: each declares the seams of its own."""
-    import odoo
-
-    layer = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    for name in odoo.conf.server_wide_modules:
-        if f'odoo.addons.{name}' != PACKAGE and os.path.isfile(os.path.join(layer, name, '__manifest__.py')):
-            _guarded(seams, name, importlib.import_module, f'odoo.addons.{name}')
 
 
 def _layer_without_start():
@@ -248,7 +226,7 @@ def check(arguments=None):
     parser.add_argument('-c', '--config', required=True, help='configuration file of the box (odoo.conf)')
     options = parser.parse_args(arguments)
 
-    import odoo
+    import odoo.tools
 
     odoo.tools.config.parse_config(['--config', options.config])
     _layer_without_start()
@@ -258,12 +236,11 @@ def check(arguments=None):
     try:
         try:
             importlib.import_module(CORE)
-        except Exception as error:
+        except Exception as error:  # any failure to import core is reported as exit code 2
             print(f'{CORE} cannot be imported: {type(error).__name__}: {error}')  # noqa: T201
             return 2
         seams.load()
-        _guarded(seams, HOMEPAGE, _expect_homepage, seams)
-        _load_layer_modules(seams)
+        _guarded(seams, ROUTES_FILE, _part, ROUTES_FILE)
         results = seams.check()
     finally:
         gate.close()

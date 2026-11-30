@@ -17,7 +17,7 @@ import services_common as box
 import wifi_common
 
 CREDENTIAL = 'suite-credential-selftest'
-CERTIFICATE = '/viin_hw_homepage/certificate'
+CERTIFICATE = '/viin_hw/certificate'
 SITE_ADDRESS = '192.0.2.50'
 ROUTER = '192.0.2.1'
 OWN_NAME = 'box.shop.example'
@@ -36,13 +36,13 @@ ACCESS_POINT_ADDRESS = '10.11.12.1'
 # The address a certificate of the box was made at: the box's own address on its access point.
 EARLIER_ADDRESS = ACCESS_POINT_ADDRESS
 WIFI_PASSWORD = 'box-suite-wifi-password-4R7'
-WIFI_JOIN = '/hw_posbox_homepage/update_wifi'
-WIFI_FORGET = '/hw_posbox_homepage/wifi_clear'
+WIFI_JOIN = '/iot_drivers/update_wifi'
+WIFI_FORGET = '/iot_drivers/wifi_clear'
 # The name of the profile of the network the box keeps.
 WIFI_PROFILE = 'viindoo-wifi'
 # A handler file of core that cannot be loaded, and a seam of the layer whose symbol moved in core.
 BROKEN_HANDLER_AND_MOVED_SEAM = {
-    'from functools import reduce': 'from functools import reduce\nraise ImportError("box suite")',
+    'import serial\nimport threading': 'import serial\nraise ImportError("box suite")\nimport threading',
     'def _get_domain(self):': 'def _get_domain(self, refresh=False):',
 }
 
@@ -71,13 +71,14 @@ def self_test_of_a_box_beside_a_server(port, up, channel):
     """
     if up:
         common.FakeServer(port=port, channel=channel)
-    common.start()
-    reporting = common.layer('reporting')
-    common.wait_until(lambda: reporting.outcome()['state'] != reporting.NEVER, 'the first report of the box')
-    if up and channel:
-        common.wait_until(lambda: reporting.channel()['state'] == reporting.RECONNECTING,
-                          'the live channel to fail on a server that has none')
-    return common.layer('selftest').run(wait=20, refresh=True)
+    with common.an_address():
+        common.start()
+        reporting = common.layer('reporting')
+        common.wait_until(lambda: reporting.outcome()['state'] != reporting.NEVER, 'the first report of the box')
+        if up and channel:
+            common.wait_until(lambda: reporting.channel()['state'] == reporting.RECONNECTING,
+                              'the live channel to fail on a server that has none')
+        return common.layer('selftest').run(wait=20, refresh=True)
 
 
 def self_test_beside_a_server(port, up, channel):
@@ -94,6 +95,7 @@ def self_test_of_a_box_whose_core_moved():
     """Start a box whose core holds a handler file that cannot be loaded and moved a symbol of a seam."""
     common.start(common.configuration_file(
         tempfile.mkdtemp(prefix='box-suite-'), core_changes=BROKEN_HANDLER_AND_MOVED_SEAM))
+    common.load_core_handlers()
     handlers = common.layer('seams.handlers')
     common.wait_until(lambda: handlers.handler_files()['loaded'], 'core to load its device handlers')
     return lines_of(common.layer('selftest').run(wait=0))
@@ -371,23 +373,23 @@ def moments_seen_after_the_clock_of_the_box_jumps(port, paired_by_report):
     :return: the details of each line of the self-test, by line id
     :rtype: dict
     """
-    common.start()
-    reporting = common.layer('reporting')
-    manager = common.core('main').manager
-    _hold_the_device_loop(manager)
-    common.store_box_configuration(remote_server=f'http://127.0.0.1:{port}', token=CREDENTIAL)
-    clock = types.SimpleNamespace(wall=1_800_000_000.0, mono=1000.0)
-    reporting.time = types.SimpleNamespace(time=lambda: clock.wall, monotonic=lambda: clock.mono)
-    if paired_by_report:
-        server = common.FakeServer(port=port, channel='box-suite-channel')
-        manager.server_url = server.url
-        manager.send_alldevices()
-    else:
-        reporting.channel_opened()
-    clock.wall += 2 * 86400
-    clock.mono += 5
-    lines = common.layer('selftest').run(wait=0, refresh=True)['lines']
-    return {line['id']: line['details'] for line in lines}
+    with common.an_address():
+        common.start()
+        reporting = common.layer('reporting')
+        manager = common.core('main').manager
+        _hold_the_device_loop(manager)
+        common.store_box_configuration(remote_server=f'http://127.0.0.1:{port}', token=CREDENTIAL)
+        clock = types.SimpleNamespace(wall=1_800_000_000.0, mono=1000.0)
+        reporting.time = types.SimpleNamespace(time=lambda: clock.wall, monotonic=lambda: clock.mono)
+        if paired_by_report:
+            common.FakeServer(port=port, channel='box-suite-channel')
+            manager._send_all_devices()
+        else:
+            reporting.channel_opened()
+        clock.wall += 2 * 86400
+        clock.mono += 5
+        lines = common.layer('selftest').run(wait=0, refresh=True)['lines']
+        return {line['id']: line['details'] for line in lines}
 
 
 class TestMomentsOfTheBoxStayRightWhenItsClockIsCorrected(common.BoxStateCase):
@@ -763,11 +765,65 @@ class TestViindooNameLine(SelfTestCase):
         common.store_box_configuration(viin_managed_name=VIINDOO_NAME)
         self.answered(status='issued', fqdn=VIINDOO_NAME, not_after=NAME_ENDS, check='ok')
 
-        data = self.request(box.PAGE_DATA).get_json()
+        data = self.request('/viin_hw/status').get_json()
 
-        name = data.get('viindoo', {}).get('advanced', {}).get('viindoo_name', {})
+        name = data.get('advanced', {}).get('viindoo_name', {})
         self.assertEqual(
             (name.get('name'), name.get('not_after'), name.get('state')), (VIINDOO_NAME, NAME_ENDS, 'issued'))
+
+
+class TestIdentityOfTheBox(SelfTestCase):
+    """What the page says of who the box is: the identifier core gives it, its hardware address and its host name."""
+
+    def identity(self):
+        return self.request('/viin_hw/status').get_json()['advanced']['identity']
+
+    def test_identity_names_the_identifier_of_core_the_hardware_address_and_the_host_name(self):
+        with common.named('box-suite-host'), mock.patch.object(
+                common.core('tools.helpers'), 'get_mac_address', return_value='02:00:5e:00:53:01'):
+            identity = self.identity()
+
+        self.assertEqual(
+            (identity['identifier'], identity['mac_address'], identity['hostname']),
+            (common.box_identifier(), '02:00:5e:00:53:01', 'box-suite-host'))
+
+    def test_identity_holds_no_serial_number_apart_from_the_identifier(self):
+        self.assertNotIn('serial_number', self.identity())
+
+    def test_diagnostic_file_names_the_identifier_of_the_box(self):
+        text, _name = common.layer('selftest').diagnostic()
+
+        self.assertIn(common.box_identifier(), text)
+
+
+class TestWifiNameOfTheBox(SelfTestCase):
+    """The name of the Wi-Fi network is the one core reads from the radio."""
+
+    def test_self_test_shows_the_network_core_says_the_radio_is_on(self):
+        with box.network({'wlan0': '192.0.2.40'}), mock.patch.object(
+                common.core('tools.wifi'), 'get_current', return_value='Workshop'):
+            network = self.request('/viin_hw/status').get_json()['network']
+
+        self.assertEqual((network['kind'], network['ssid']), ('wifi', 'Workshop'))
+
+    def test_box_whose_radio_is_on_no_network_shows_no_name(self):
+        with box.network({'wlan0': '192.0.2.40'}), mock.patch.object(
+                common.core('tools.wifi'), 'get_current', return_value=None):
+            network = self.request('/viin_hw/status').get_json()['network']
+
+        self.assertEqual(network['ssid'], '')
+
+
+class TestPageDataOfCoreIsClosed(SelfTestCase):
+
+    def test_page_data_of_core_with_its_keys_of_the_vendor_is_not_served(self):
+        self.assertEqual(self.request(box.PAGE_DATA).status_code, 404)
+
+    def test_page_reads_the_status_of_the_layer_with_the_log_levels_the_box_offers(self):
+        status = self.request('/viin_hw/status').get_json()
+
+        self.assertNotIn('debug', status['offered_log_levels']['root'])
+        self.assertIn('debug', status['offered_log_levels']['odoo'])
 
 
 class TestBoxLog(SelfTestCase):
@@ -792,7 +848,7 @@ class TestDiagnosticFile(common.BoxCase):
             self.box_with_server(CREDENTIAL)
         common.store_box_configuration(wifi_password=WIFI_PASSWORD)
         _answer, proof = self.unlock(box.settings_code(CREDENTIAL))
-        self.request('/hw_posbox_homepage/ping', proof=proof)
+        self.request('/iot_drivers/ping', proof=proof)
         # What a command of core may print to the box log about what it was given.
         logging.getLogger(f'{common.CORE}.tools.helpers').error(
             'box suite: %s %s %s', WIFI_PASSWORD, box.settings_code(CREDENTIAL), key)

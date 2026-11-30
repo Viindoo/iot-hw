@@ -2,6 +2,7 @@
 a seam expects it."""
 import contextlib
 import threading
+from unittest import mock
 
 import common
 import services_common as box
@@ -86,7 +87,7 @@ def use_the_update_check_a_file_of_the_layer_gives():
         machine that refused the check its thread)
     """
     common.start()
-    helpers = common.core('tools.helpers')
+    upgrade = common.core('tools.upgrade')
     started, ended = [], []
     running, may_end = threading.Event(), threading.Event()
 
@@ -105,11 +106,11 @@ def use_the_update_check_a_file_of_the_layer_gives():
     for action in nightly_update_checks():
         action.run()
     happened = {'ended_when_core_got_its_answer': len(ended), 'started': running.wait(10)}
-    helpers.check_git_branch()
+    upgrade.check_git_branch()
     happened['runs_after_a_second_ask'] = len(started)
     may_end.set()
     runs_once_ended(1)
-    helpers.check_git_branch()
+    upgrade.check_git_branch()
     happened['runs_after_the_first_ended'] = runs_once_ended(2)
 
     asking = threading.current_thread()
@@ -122,10 +123,10 @@ def use_the_update_check_a_file_of_the_layer_gives():
 
     threading.Thread.start = refuse_the_thread_of_the_ask
     try:
-        helpers.check_git_branch()
+        upgrade.check_git_branch()
     finally:
         threading.Thread.start = start_thread
-    helpers.check_git_branch()
+    upgrade.check_git_branch()
     happened['runs_after_a_start_that_failed'] = runs_once_ended(3)
     return happened
 
@@ -138,7 +139,7 @@ def use_the_seams_a_file_added_to_the_layer_declares():
     :return: ``integrity`` (the state of the layer once the box started), ``calls_counted`` (how many calls the
         first seam counted for one call this thread made to the function it wraps, once the seam had been applied
         three times), ``server_before_reset`` and ``server_after_reset`` (the address of its server as core reads
-        it before and after core forgot that server; the second tells when core could not),
+        it before and after core saved no server; the second tells when core could not),
         ``later_seam_once_applied`` (the state of the second seam once the layer was asked twice to apply it) and
         ``later_seam_applications`` (how many times it changed its symbol)
     """
@@ -154,7 +155,7 @@ def use_the_seams_a_file_added_to_the_layer_declares():
 
     happened['server_before_reset'] = helpers.get_odoo_server_url()
     try:
-        helpers.disconnect_from_server()
+        helpers.save_conf_server('', '', '', '')
         happened['server_after_reset'] = helpers.get_odoo_server_url()
     except AttributeError as error:
         happened['server_after_reset'] = f'core could not reset it: {error}'
@@ -218,16 +219,41 @@ class TestCertificateServiceOfTheVendorOfCore(common.BoxCase):
         return [host for host in asked.hosts if host not in ('127.0.0.1', '::1', 'localhost')]
 
     def test_box_sends_the_credential_of_a_database_to_no_service_when_core_checks_its_certificate(self):
+        certificate = common.core('tools.certificate')
         helpers = common.core('tools.helpers')
 
-        asked = self.asked_by(helpers.get_certificate_status)
+        # Core downloads a certificate on a box, not on the machine of a developer, and needs an address to do it;
+        # the certificate it finds is the one of the image, which it reads as having no valid end date.
+        with mock.patch.object(certificate, 'IS_TEST', False), \
+                mock.patch.object(certificate, 'get_certificate_end_date', lambda: None), \
+                mock.patch.object(helpers, 'get_ip', lambda: '192.0.2.10'):
+            asked = self.asked_by(certificate.ensure_validity)
 
         self.assertEqual(asked, [])
 
-    def test_box_sends_the_credential_of_a_database_to_no_service_when_its_page_asks_for_its_data(self):
-        asked = self.asked_by(lambda: self.request('/hw_posbox_homepage/data'))
+    def test_box_sends_the_credential_of_a_database_to_no_service_when_its_page_asks_for_its_status(self):
+        asked = self.asked_by(lambda: self.request('/viin_hw/status'))
 
         self.assertEqual(asked, [])
+
+    def test_page_data_of_core_is_not_served(self):
+        self.assertEqual(self.request('/iot_drivers/data').status_code, 404)
+
+
+class TestPairingCodeThreadCoreWouldStart(common.BoxStateCase):
+    """Core starts its pairing thread on a box and not on this machine: where it would, the layer runs none."""
+
+    start_options = {'core_changes': {'if not IS_TEST:\n    connection_manager.start()': 'connection_manager.start()'}}
+
+    def test_thread_that_asks_a_vendor_for_a_pairing_code_never_runs(self):
+        threads = [started['thread'] for started in self.started_box()['threads']]
+
+        self.assertFalse([thread for thread in threads if 'ConnectionManager' in str(thread)], threads)
+
+    def test_seam_of_the_pairing_code_is_applied(self):
+        states = common.seam_states(self.started_box()['integrity'])
+
+        self.assertEqual(states.get(2), 'applied')
 
 
 class TestUpdateCheckAFileOfTheLayerGives(common.BoxStateCase):
@@ -315,12 +341,6 @@ class TestThreadStartWithAnotherSignature(common.MovedSeamCase):
     other_seams = (3, 10, 12, 13, 18)
 
 
-class TestPairingCodeThreadNotStartedByCoreOnImport(common.MovedSeamCase):
-    number = 2
-    core_changes = {'connection_manager.start()': 'connection_manager.daemon = True'}
-    other_seams = (1, 3, 10, 12, 13, 18)
-
-
 class TestUpdateCheckRenamed(common.MovedSeamCase):
     number = 3
     core_changes = {'check_git_branch': 'check_code_branch'}
@@ -332,17 +352,17 @@ class TestUpdateCheckRenamed(common.MovedSeamCase):
 
 class TestVendorCertificateRenamed(common.MovedSeamCase):
     number = 18
-    core_changes = {'def load_certificate():': 'def load_certificate_of_the_vendor():'}
+    core_changes = {'def download_odoo_certificate(retry=0):': 'def download_odoo_vendor_certificate(retry=0):'}
     other_seams = (1, 2, 3, 10, 12, 13)
 
 
 class TestVendorCertificateWithAnotherSignature(common.MovedSeamCase):
     number = 18
-    core_changes = {'def load_certificate():': 'def load_certificate(force):'}
+    core_changes = {'def download_odoo_certificate(retry=0):': 'def download_odoo_certificate(retry=0, force=False):'}
     other_seams = (1, 2, 3, 10, 12, 13)
 
 
 class TestUpdateCheckWithAnotherSignature(common.MovedSeamCase):
     number = 3
-    core_changes = {'def check_git_branch():': 'def check_git_branch(force=False):'}
+    core_changes = {'def check_git_branch(server_url=None):': 'def check_git_branch(server_url=None, force=False):'}
     other_seams = (1, 2, 10, 12, 13, 18)

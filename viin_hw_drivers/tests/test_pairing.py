@@ -11,10 +11,9 @@ from cryptography import x509
 import common
 import services_common as box
 
-PAIR = '/viin_hw_homepage/pair'
-CONNECT = '/hw_posbox_homepage/connect_to_server'
-DISCONNECT = '/hw_posbox_homepage/server_clear'
-WIFI_CLEAR = '/hw_posbox_homepage/wifi_clear'
+PAIR = '/viin_hw/pair'
+CONNECT = '/iot_drivers/connect_to_server'
+DISCONNECT = '/iot_drivers/server_clear'
 CODE = 'K7Q2-M9XD-4TWP'
 REFUSED_CODE = 'D3HV-8RNC-6YJA'
 UNTRUSTED_CODE = 'W5TB-2GKE-9PZM'
@@ -30,7 +29,7 @@ CORE_CONNECTION = 'http://other-server.example?token=other-credential&db_uuid=&e
 LOCKED = 'unlock_required'
 # The files of the layer by which a box starts, trusts a server, pairs and locks its settings. A box built with
 # them alone holds no part that confirms the readings it issues.
-PAIRING_FILES = ('seams.startup', 'seams.trust', 'trust', 'pairing', 'lock')
+PAIRING_FILES = ('seams.startup', 'seams.trust', 'trust', 'pairing', 'lock', 'controllers.security')
 # All a person needs to recognise a certificate, and what the pairing dialog decides on.
 UNTRUSTED_KEYS = {'fingerprint', 'subject', 'expiry', 'names', 'problem', 'trustable'}
 DAY = datetime.timedelta(days=1)
@@ -138,13 +137,13 @@ class PairingCase(common.BoxCase):
         self.assertEqual((answer.get('status'), answer.get('reason')), (status, reason), answer)
 
     def assertUntrusted(self, answer, problem, trustable, shown):
-        """Assert that the box refused the certificate of the server for `problem` and shows the `Certificate` `shown`."""
+        """Assert the box refused the certificate of the server for `problem` and shows the `Certificate` `shown`."""
         self.assertAnswer(answer, 'failed', 'server_certificate_untrusted')
         self.assertLessEqual(UNTRUSTED_KEYS, set(answer))
         self.assertEqual((answer['problem'], answer['trustable']), (problem, trustable), answer)
         self.assertEqual(common.hex_digits(answer['fingerprint']), shown.fingerprint)
         self.assertEqual(answer['subject'], shown.certificate.subject.rfc4514_string())
-        self.assertEqual(as_time(answer['expiry']), in_utc(shown.certificate.not_valid_after))
+        self.assertEqual(as_time(answer['expiry']), in_utc(common.layer('trust').valid_until(shown.certificate)))
         self.assertEqual(answer['names'], names_of(shown))
 
 
@@ -193,9 +192,10 @@ class TestPairedAnswer(PairingCase):
         request = server.pairing_requests[0]
         self.assertEqual(request['pairing_code'], CODE)
         self.assertEqual(request['protocol'], 1)
-        self.assertEqual(set(request['iot_box']), {'name', 'identifier', 'ip', 'version', 'serial_number'})
-        self.assertEqual(request['iot_box']['name'], socket.gethostname())
-        self.assertEqual(request['iot_box']['serial_number'], common.board_serial())
+        self.assertEqual(set(request['iot_box']), {'identifier', 'mac', 'ip', 'version'})
+        self.assertEqual(request['iot_box']['identifier'], common.box_identifier())
+        self.assertEqual(request['iot_box']['mac'], common.core('tools.helpers').get_mac_address())
+        self.assertEqual(request['iot_box']['version'], common.core('main').manager.version)
 
 
 class TestBoxThatDoesNotConfirmReadings(common.BoxStateCase):
@@ -759,12 +759,21 @@ class TestTrustAfterTheConnectRouteOfCore(TrustedServerCase):
         self.assertEqual(common.trusted_certificates(), [])
 
     def test_connect_call_that_names_no_other_server_keeps_the_server_and_the_certificate_the_box_trusts(self):
-        with common.without_running('rename_iot.sh') as renames:
-            self.call(CONNECT, proof=self.proof, iotname='renamed-box')
+        self.call(CONNECT, proof=self.proof, token='')
 
-        self.assertEqual(renames, [])
         self.assertEqual(common.box_configuration().get('remote_server'), self.first_server.url)
         self.assertEqual(self.credentials_sent_to(self.first_server), {VECTOR_CREDENTIAL})
+        self.assertEqual(common.trusted_certificates(), [self.first_certificate.fingerprint])
+
+    def test_connect_call_that_asks_to_rename_the_box_does_not_rename_it_and_changes_nothing(self):
+        name = socket.gethostname()
+
+        with common.without_running('rename_iot.sh') as renames:
+            self.call(CONNECT, proof=self.proof, token='', iotname='renamed-box')
+
+        self.assertEqual(renames, [])
+        self.assertEqual(socket.gethostname(), name)
+        self.assertEqual(common.box_configuration().get('remote_server'), self.first_server.url)
         self.assertEqual(common.trusted_certificates(), [self.first_certificate.fingerprint])
 
     def test_call_the_lock_refuses_leaves_server_and_trusted_certificate_as_they_are(self):
@@ -1027,7 +1036,38 @@ class ResetFileCase(common.BoxCase):
         common.as_root('touch', str(self.reset_file))
         self.addCleanup(common.as_root, 'rm', '-f', str(self.reset_file))
         # A setting only an unlocked request may change tells, on the box that starts, whether it is still locked.
-        self.box = common.in_new_process(common.start_report, probes=[common.PING, WIFI_CLEAR])
+        self.box = common.in_new_process(common.start_report, probes=[common.PING, DISCONNECT])
+
+
+class TestConfigurationWithoutCore(common.BoxCase):
+    """The reset a person asks for with the card in hand runs before core is loaded: it reads and writes the
+    configuration file of the box with the helpers of the layer alone."""
+
+    def test_keys_are_written_read_and_removed_as_core_does_in_the_section_of_the_box(self):
+        configuration = common.layer('configuration')
+
+        configuration.update_conf({'viin_suite_key': 'value', 'viin_suite_other': 'other'})
+        self.assertEqual(common.box_configuration().get('viin_suite_key'), 'value')
+        self.assertEqual(configuration.get_conf('viin_suite_other'), 'other')
+        configuration.update_conf({'viin_suite_key': ''})
+
+        stored = common.box_configuration()
+        self.assertNotIn('viin_suite_key', stored)
+        self.assertEqual(stored.get('viin_suite_other'), 'other')
+        configuration.update_conf({'viin_suite_other': ''})
+
+    def test_disconnecting_forgets_the_server_and_what_core_keeps_for_it_and_restarts_nothing(self):
+        configuration = common.layer('configuration')
+        common.store_box_configuration(
+            remote_server='http://192.0.2.1', token=VECTOR_CREDENTIAL, db_uuid='suite', screen_orientation='right',
+            wifi_ssid='kept-network')
+
+        configuration.disconnect_from_server()
+
+        stored = common.box_configuration()
+        self.assertEqual({key for key in stored if key in configuration.SERVER_KEYS}, set())
+        self.assertEqual(stored.get('wifi_ssid'), 'kept-network')
+        self.assertEqual(common.restarts, [])
 
 
 class TestResetFile(ResetFileCase):
@@ -1038,7 +1078,7 @@ class TestResetFile(ResetFileCase):
         self.assertNotIn('token', stored)
         self.assertEqual({key for key in stored if key.startswith('viin_')}, {'viin_auto_update'})
         self.assertFalse(self.trusted_file.exists())
-        self.assertEqual(self.box['answers'], {common.PING: 200, WIFI_CLEAR: 200})
+        self.assertEqual(self.box['answers'], {common.PING: 200, DISCONNECT: 200})
 
     def test_reset_file_keeps_the_choice_to_update_by_itself_and_forgets_the_name_typed_for_the_box(self):
         stored = common.box_configuration()

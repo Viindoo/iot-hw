@@ -5,15 +5,14 @@ The network the box keeps is the NetworkManager profile PROFILE, of which the
 box software keeps a copy on the card (KEPT_FILES). NetworkManager reads its
 name and password from the profile; neither passes through this file.
 
-``viin-box-wifi`` runs once per start of the box, before core's rc.local runs
-wireless_ap.sh: that script starts the access point of the box when the box has
-no address. This program brings the network kept up first, unless the box is
-on it already, so that the box has its address before wireless_ap.sh looks.
-When it cannot, on a box left without an address, NetworkManager is kept from
-joining it by itself, which would take the radio from the access point. On a
-box that keeps no network, wireless_ap.sh waits for no address: a box with a
-cable plugged in waits here, CABLE_WAIT seconds at most, for the router to give
-the cable its address, so that the access point does not start beside it.
+``viin-box-wifi`` runs once per start of the box, before the box service starts. It
+brings the network kept up, unless the box is on it already, and starts the access
+point of the box when the box has no address then. When it cannot join the network
+kept, on a box left without an address, NetworkManager is kept from joining it by
+itself, which would take the radio from the access point. On a box that keeps no
+network, a box with a cable plugged in waits here, CABLE_WAIT seconds at most, for
+the router to give the cable its address, so that the access point does not start
+beside it.
 
 ``viin-box-wifi watch`` then runs as long as the box does. Off the network kept
 and off its access point, the box joins it again, more and more seldom
@@ -27,10 +26,9 @@ the access point, more and more seldom (ACCESS_POINT_PERIODS); the access point 
 fails. A radio may hear nothing while it serves the access point: a network not
 heard is tried anyway once the longest of those periods has passed. The access
 point stops once the box has an address on another network, a cable's, whether
-the box keeps a network or not: core's script starts it on a box without any
-address as the box starts, before a router may have given the cable its
-address. A device connected to the access point counts as a person setting the
-box up for PAGE_USE_WINDOW after it connected, and after each use of the box
+the box keeps a network or not: it starts on a box without any address as the box
+starts, before a router may have given the cable its address. A device connected to the access point counts as a
+person setting the box up for PAGE_USE_WINDOW after it connected, and after each use of the box
 page from its address, which the box service notes (PAGE_USE) whether the page
 came through the web server of the box or straight to the box service: a phone
 or tablet that joined the open access point by itself, and only stays on it,
@@ -66,14 +64,18 @@ INTERFACES = Path('/sys/class/net')
 WIRED_PREFIXES = ('eth', 'en')
 # Held while this program, or a join asked from the box page, changes the Wi-Fi of the box.
 LOCK = Path('/run/viin-box-wifi.lock')
-# Core's script: given ``force``, it starts the access point of the box unless the box has an address, and restarts the
-# box service.
-ACCESS_POINT_SCRIPT = '/home/pi/odoo/addons/point_of_sale/tools/posbox/configuration/wireless_ap.sh'
+# The access point of the box: its address on the radio, the configuration hostapd reads and the name the access point
+# announces. Core writes the name into that file as it starts the access point; this program writes it the same way,
+# so that the access point carries the name of the Viindoo box whichever of the two starts it. The name is the one
+# the box service gives (viin_hw_drivers, seams.network.access_point_name).
 ACCESS_POINT = '10.11.12.1/24'
+HOSTAPD_CONFIGURATION = Path('/etc/hostapd/hostapd.conf')
+ACCESS_POINT_NAME = 'Viindoo-IoT'
 # A join from the access point restarts the box service, as a join from the box page does.
 BOX_SERVICE_RESTART = ('service', 'odoo', 'restart')
-# Seconds. How long the access point script and a restart of the box service may take: the watch holds LOCK until
-# they are over, so that no join asked from the box page starts meanwhile, which the restart would cut off.
+# Seconds. How long each command that starts the access point and a restart of the box service may take: the watch
+# holds LOCK until they are over, so that no join asked from the box page starts meanwhile, which the restart
+# would cut off.
 SCRIPT_WAIT = 180
 # The addresses the access point lends, each to the hardware address of a device: who used it, where the radio cannot
 # tell who is connected to it.
@@ -249,12 +251,15 @@ def wait_for_cable_address():
 def main():
     if not kept():
         wait_for_cable_address()
+        with locked() as held:
+            if held and not addresses():
+                say('the box has no address: its access point starts, so that a person can set it up')
+                start_access_point()
         return 0
     with locked() as held:
         if not held:
             say('a join asked from the box page runs: the network kept is left to it')
             return 0
-        run('rfkill', 'unblock', 'wifi')
         run('nmcli', 'radio', 'wifi', 'on')
         deadline = time.monotonic() + READY_WAIT
         # Ready: neither starting nor joining a network.
@@ -270,6 +275,7 @@ def main():
         if not addresses():
             joins_by_itself('no')
             say('the access point of the box starts; the box looks for the network kept from there')
+            start_access_point()
     return 0
 
 
@@ -393,7 +399,7 @@ def look_without_network(watched, now):
 def offer_setup_network(watched):
     joins_by_itself('no')
     say('the box has had no address for a while: its access point starts, so that a person can set it up')
-    wait_for(ACCESS_POINT_SCRIPT, 'force')
+    start_access_point()
     watched.reset()
 
 
@@ -412,7 +418,7 @@ def look_from_access_point(watched, now, keeps):
             if not watched.tries:
                 say('the box is on its access point: it listens for the Wi-Fi network it keeps')
         return
-    # As core's script decides as the box starts: a box with an address on another network has no access point.
+    # A box with an address on another network has no access point, as the box decides when it starts.
     if set(addresses()) - {ACCESS_POINT.split('/')[0]}:
         if not someone_sets_the_box_up(watched, now, connected):
             say('the box has an address on another network: its access point stops')
@@ -451,11 +457,74 @@ def look_from_access_point(watched, now, keeps):
     watched.on_access_point_since = now
     joins_by_itself('no')
     say('could not join the Wi-Fi network the box keeps: its access point starts again')
-    wait_for(ACCESS_POINT_SCRIPT, 'force')
+    start_access_point()
+
+
+def access_point_name():
+    """The name the access point announces: Viindoo-IoT and the hardware address of the Wi-Fi interface, without its
+    colons; the name alone when the interface gives no such address.
+
+    :return: the name
+    """
+    try:
+        address = (INTERFACES / INTERFACE / 'address').read_text(encoding='ascii').strip().lower()
+    except (OSError, ValueError):
+        address = ''
+    digits = address.replace(':', '')
+    return f'{ACCESS_POINT_NAME}-{digits}' if len(digits) == 12 and digits.isalnum() else ACCESS_POINT_NAME
+
+
+def name_access_point():
+    """Give the configuration hostapd reads the name of the access point, the way core does as it starts it: one
+    ``ssid`` line, in the place of the first one the file holds. The file is replaced whole, so that hostapd reads
+    the old one or the new one, never half of it.
+
+    :return: whether the file names the access point as it should; ``False`` when it cannot be written
+    """
+    name = access_point_name()
+    try:
+        lines = HOSTAPD_CONFIGURATION.read_text(encoding='utf-8').splitlines()
+    except FileNotFoundError:
+        lines = [f'interface={INTERFACE}', 'channel=1']
+    except (OSError, ValueError):
+        return False
+    given, named = False, []
+    for line in lines:
+        if line.startswith('ssid='):
+            if not given:
+                named.append(f'ssid={name}')
+                given = True
+            continue
+        named.append(line)
+    if not given:
+        named.append(f'ssid={name}')
+    if named == lines:
+        return True
+    try:
+        HOSTAPD_CONFIGURATION.parent.mkdir(parents=True, exist_ok=True)
+        staged = HOSTAPD_CONFIGURATION.with_name(f'.{HOSTAPD_CONFIGURATION.name}.viin-box-wifi')
+        staged.write_text(''.join(f'{line}\n' for line in named), encoding='utf-8')
+        os.replace(staged, HOSTAPD_CONFIGURATION)
+    except OSError:
+        return False
+    return True
+
+
+def start_access_point():
+    """Start the access point of the box as core does: the radio on, its name in the configuration of hostapd, its
+    address on the radio, then hostapd, with the DHCP server of the access point beside it. Core's image has no
+    ``rfkill``: the radio is switched on through NetworkManager.
+    """
+    run('nmcli', 'radio', 'wifi', 'on')
+    if not name_access_point():
+        say(f'{HOSTAPD_CONFIGURATION} cannot be written: the access point keeps the name it has')
+    wait_for('ip', 'address', 'add', ACCESS_POINT, 'dev', INTERFACE)
+    wait_for('systemctl', 'start', 'hostapd')
+    wait_for('systemctl', 'start', 'dnsmasq')
 
 
 def leave_access_point():
-    """Stop the access point, as core's script does before a join: the radio is NetworkManager's again."""
+    """Stop the access point: the radio is NetworkManager's again, as before a join."""
     run('service', 'hostapd', 'stop')
     run('ip', 'address', 'del', ACCESS_POINT, 'dev', INTERFACE)
     run('nmcli', 'general', 'reload')

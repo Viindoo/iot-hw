@@ -1,8 +1,8 @@
-# Viindoo IoT Box: joins the Wi-Fi network the box keeps, or waits for the address of a cable when it keeps none, before rc.local runs core's wireless_ap.sh, which starts the access point of the box only when the box has no address.
+# Viindoo IoT Box: joins the Wi-Fi network the box keeps, or waits for the address of a cable when it keeps none, and starts the access point of the box when the box has no address, before the box service starts.
 [Unit]
 Description=Viindoo IoT Box Wi-Fi network kept
 After=NetworkManager.service
-Before=rc-local.service
+Before=rc-local.service odoo.service
 
 [Service]
 Type=oneshot

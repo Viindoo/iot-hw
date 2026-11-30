@@ -232,7 +232,7 @@ def _say_hello(fqdn, address):
         plain = socket.create_connection((address, 443), timeout=trust.TIMEOUT)
         try:
             connection.sock = context.wrap_socket(plain, server_hostname=fqdn)
-        except BaseException:
+        except BaseException:  # cleans up, then raises again
             plain.close()
             raise
         presented = _fingerprint_of(connection.sock.getpeercert(binary_form=True))
@@ -250,12 +250,8 @@ def _presented(fqdn, timeout):
 
     :raises OSError: when the web server does not answer
     """
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    context.minimum_version = ssl.TLSVersion.TLSv1_2
-    context.check_hostname = False
-    context.verify_mode = ssl.CERT_NONE
     with socket.create_connection((LOOPBACK, 443), timeout=timeout) as plain:
-        with context.wrap_socket(plain, server_hostname=fqdn) as secured:
+        with trust.unverified_context().wrap_socket(plain, server_hostname=fqdn) as secured:
             return _fingerprint_of(secured.getpeercert(binary_form=True))
 
 
@@ -306,8 +302,9 @@ def _spki(public_key):
 
 def acceptable_name(fqdn):
     """Whether the box takes `fqdn` for a name of its own: a host name of two labels at least, not of the local link."""
-    return (isinstance(fqdn, str) and bool(trust._HOST_NAME.fullmatch(fqdn))
-            and '.' in fqdn and not fqdn.endswith('.local'))
+    if not isinstance(fqdn, str) or not trust._HOST_NAME.fullmatch(fqdn):
+        return False
+    return '.' in fqdn and not fqdn.endswith('.local')
 
 
 def _private_key(data):
@@ -404,12 +401,12 @@ def _judge(certificates, request, fqdn, server_time):
     if fqdn not in [name.lower() for name in trust.names(leaf)]:
         raise _Problem('name_mismatch')
     now = _now()
-    if not leaf.not_valid_before <= now < leaf.not_valid_after:
+    if not trust.valid_from(leaf) <= now < trust.valid_until(leaf):
         if server_time is None:
             raise _Problem('validity_unconfirmed')
-        if leaf.not_valid_before <= server_time < leaf.not_valid_after:
+        if trust.valid_from(leaf) <= server_time < trust.valid_until(leaf):
             raise _Problem('box_clock_wrong')
-        raise _Problem('not_yet_valid' if now < leaf.not_valid_before else 'expired')
+        raise _Problem('not_yet_valid' if now < trust.valid_from(leaf) else 'expired')
     if not _chain_verifies(leaf, certificates[1:], now):
         raise _Problem('untrusted')
 
@@ -417,8 +414,8 @@ def _judge(certificates, request, fqdn, server_time):
 def _describe(certificate, fqdn, served):
     return {
         'fqdn': fqdn,
-        'not_before': certificate.not_valid_before,
-        'not_after': certificate.not_valid_after,
+        'not_before': trust.valid_from(certificate),
+        'not_after': trust.valid_until(certificate),
         'fingerprint': trust.fingerprint(certificate),
         'served': served,
     }
@@ -602,8 +599,9 @@ def _prune_pairs():
 
 def _set_managed_name(fqdn, server):
     helpers = _helpers()
-    if ((helpers.get_conf(trust.MANAGED_NAME_KEY) or '') != fqdn
-            or (helpers.get_conf(MANAGED_NAME_SERVER_KEY) or '') != server):
+    name_differs = (helpers.get_conf(trust.MANAGED_NAME_KEY) or '') != fqdn
+    server_differs = (helpers.get_conf(MANAGED_NAME_SERVER_KEY) or '') != server
+    if name_differs or server_differs:
         helpers.update_conf({trust.MANAGED_NAME_KEY: fqdn, MANAGED_NAME_SERVER_KEY: server})
 
 
@@ -761,7 +759,7 @@ def _ask(server, address, now):
     if address:
         params['ip'] = address
     try:
-        params['iot_mac'] = core('main').manager.mac_address
+        params['iot_box_identifier'] = core('main').manager.identifier
     except (KeyError, AttributeError):
         pass
     if request:
@@ -925,8 +923,8 @@ def _read_record():
 def _forget():
     """Drop all that a name left on the box once the box may hold none from its server, and empty the record."""
     helpers = _helpers()
-    if (_held or _record != EMPTY_RECORD or _exists(SITE_FILES[0]) or _pair_may_exist
-            or helpers.get_conf(trust.MANAGED_NAME_KEY) or helpers.get_conf(MANAGED_NAME_SERVER_KEY)):
+    holds_state = _held or _record != EMPTY_RECORD or _exists(SITE_FILES[0]) or _pair_may_exist
+    if holds_state or helpers.get_conf(trust.MANAGED_NAME_KEY) or helpers.get_conf(MANAGED_NAME_SERVER_KEY):
         _drop()
         _record.clear()
         _record.update(EMPTY_RECORD)
@@ -970,7 +968,7 @@ def reconcile():
                 _clear_managed_name()
             _save()
             _tell()
-        except Exception as error:
+        except Exception as error:  # this thread must outlive any failure
             _logger.warning('The Viindoo name of the box could not be reconciled at its start (%s)',
                             type(error).__name__)
 
@@ -994,14 +992,14 @@ def tick():
         failure = None
         try:
             _tick(now)
-        except Exception as error:
+        except Exception as error:  # this thread must outlive any failure
             failure = error
             _plan['question_at'] = now + datetime.timedelta(seconds=UNREACHABLE_WAIT)
         try:
             _record['next_question_at'] = trust.iso_time(_plan['question_at']) if _plan['question_at'] else ''
             _tell()
             _save()
-        except Exception as error:
+        except Exception as error:  # this thread must outlive any failure
             failure = failure or error
         _warn_once(failure)
         due = [moment for moment in (_plan['question_at'], _held and _plan['check_at']) if moment]

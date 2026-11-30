@@ -1,6 +1,7 @@
 # The cheap checks of the box software: script and workflow lint, the release pointer, the unit of the box
-# service, the box suite and the seam check against the core commit the pointer names. They never build an
-# image.
+# service, what the system files of the layer and the laid-out box keep (no update of the core tree at each start,
+# no SSH certificate authority, no web server path to the system logs), the box suite and the seam check against
+# the core commit the pointer names. They never build an image.
 #
 # They run on every pull request and on every push to a series branch or to a work branch of the box, and the
 # series branch asks for them as a required status check before it takes a merge. They do not decide whether a
@@ -19,8 +20,8 @@ on:
   pull_request:
   push:
     branches:
-      - '[0-9][0-9].0'
-      - '[0-9][0-9].0-viindoo-iot-box-*'
+      - '[0-9][0-9].[0-9]'
+      - '[0-9][0-9].[0-9]-viindoo-iot-box-*'
 
 permissions:
   contents: read
@@ -41,11 +42,14 @@ jobs:
           persist-credentials: false
       - name: Release pointer
         run: bash box/build/check_release.sh pointer
+      - name: System files of the layer keep nothing a box must not
+        run: bash box/build/check_release.sh image box/system
       - name: Shell syntax
         run: |
           find box -name '*.sh' -print0 | xargs -0 -n1 bash -n
           bash -n box/system/usr/local/sbin/viin-box-first-start
           bash -n box/build/apt/usr/local/bin/apt-get
+          sh -n box/system/etc/rc.local
       - name: ShellCheck
         run: |
           docker run --rm --volume "$PWD:/repo:ro" --workdir /repo \
@@ -56,6 +60,10 @@ jobs:
             box/system/apply.sh box/system/usr/local/sbin/viin-box-first-start \
             box/build/apt/usr/local/bin/apt-get box/dev/softbox/softbox.sh box/dev/softbox/container/entrypoint.sh \
             box/dev/softbox/container/print-backend.sh
+          # rc.local is run by the system shell, not by bash.
+          docker run --rm --volume "$PWD:/repo:ro" --workdir /repo \
+            koalaman/shellcheck@sha256:2097951f02e735b613f4a34de20c40f937a6c8f18ecb170612c88c34517221fb \
+            --external-sources --shell=sh box/system/etc/rc.local
       - name: Workflow files
         run: |
           docker run --rm --volume "$PWD:/repo:ro" --workdir /repo \
@@ -63,7 +71,7 @@ jobs:
       - name: Page texts - placeholders and vendor words
         run: python3 -I box/build/check_page_texts.py
       - name: Page logic - documentation link and Wi-Fi scan
-        run: node --test viin_hw_homepage/static/tests/*.test.mjs
+        run: node --test viin_hw_drivers/static/tests/*.test.mjs
       - name: Unit of the box service
         run: |
           set -o errexit -o nounset -o pipefail
@@ -73,16 +81,16 @@ jobs:
           core="$RUNNER_TEMP/core-unit"
           git init --quiet --initial-branch pinned "$core"
           git -C "$core" fetch --quiet --depth 1 https://github.com/Viindoo/odoo.git "$commit"
-          unit_path="$(git -C "$core" ls-tree -r --name-only FETCH_HEAD addons/point_of_sale/tools/posbox | grep '/odoo\.service$' || true)"
+          unit_path="$(git -C "$core" ls-tree -r --name-only FETCH_HEAD addons/iot_box_image/overwrite_before_init/etc/systemd/system | grep '/odoo\.service$' || true)"
           if [ "$(printf '%s\n' "$unit_path" | grep --count .)" -ne 1 ]; then
-            echo "::error::core at $commit holds no single odoo.service under addons/point_of_sale/tools/posbox"
+            echo "::error::core at $commit holds no single odoo.service under addons/iot_box_image/overwrite_before_init/etc/systemd/system"
             exit 1
           fi
           unit_dir="$RUNNER_TEMP/unit"
           mkdir -p "$unit_dir/odoo.service.d"
           git -C "$core" show "FETCH_HEAD:$unit_path" > "$unit_dir/odoo.service"
           cp box/system/etc/systemd/system/odoo.service.d/viindoo.conf "$unit_dir/odoo.service.d/viindoo.conf"
-          # systemd-analyze also reports what the runner lacks and a box has (the user pi, the files under
+          # systemd-analyze also reports what the runner lacks and a box has (the user odoo, the files under
           # /home/pi, programs that only the box installs), and its exit status follows those reports; only a
           # line it calls Invalid says the file itself is wrong, so only that fails this step, and all of its
           # output stays in the log.
@@ -117,3 +125,7 @@ jobs:
         run: bash box/dev/softbox/softbox.sh suite
       - name: Seam check against that core
         run: bash box/dev/softbox/softbox.sh run python3 /home/pi/iot-hw/viin_hw_drivers/boot.py --config /home/pi/odoo.conf
+      - name: The laid-out box keeps nothing a box must not
+        # The box is laid out as an image leaves it, with the files of that core, then the layer installs its system
+        # files over them: the rules of the build apply to the result as they do to a mounted image.
+        run: bash box/dev/softbox/softbox.sh run bash /home/pi/iot-hw/box/build/check_release.sh image /
