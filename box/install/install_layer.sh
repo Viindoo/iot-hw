@@ -12,8 +12,8 @@
 #   --core-source SRC     where to fetch core from                 (default: the public repository)
 #   --channel REF         the full ref a CANDIDATE box follows; the release must be a candidate then,
 #                         and without this option it must not be one
-#   --home DIR            home of the box user                     (default: /home/pi)
-#   --skip-apt            install no Debian package (avahi-daemon and avahi-utils are expected to be there)
+#   --home DIR            home of the box, where its trees live    (default: /home/pi)
+#   --skip-apt            install no Debian package (avahi-daemon is expected to be there)
 #   --skip-system         do not run the system file installer of the layer
 #   --boot-config FILE    the firmware configuration file that gets the screen setting (default: /boot/firmware/config.txt
 #                         where the system has that directory, /boot/config.txt otherwise, which is where a box mounts
@@ -38,12 +38,13 @@ skip_apt=""
 skip_system=""
 boot_config=""
 
-# What the binaries of core's image script leave on a box, that a Viindoo box does not carry:
-# the third-party tunnel and the two payment-terminal programs.
-readonly REMOVED_BINARIES="/usr/bin/ngrok /usr/local/bin/eftdvs /usr/lib/eftapi.so"
+# What core's image script leaves on a box, that a Viindoo box does not carry: the third-party tunnel program, the
+# unit that starts it, and the file of settings the unit reads (in the home of the box, not listed here).
+readonly VENDOR_TUNNEL_FILES="/usr/bin/ngrok /etc/systemd/system/odoo-ngrok.service
+/etc/systemd/system/multi-user.target.wants/odoo-ngrok.service"
 # The layer adds no sudo rules file of its own, so a box that holds this one loses it here.
 readonly OBSOLETE_SUDOERS_FILE=/etc/sudoers.d/011_viindoo-iot-box
-readonly SERVER_WIDE_MODULES="viin_hw_drivers,hw_drivers,hw_escpos,hw_posbox_homepage,viin_hw_homepage,web"
+readonly SERVER_WIDE_MODULES="viin_hw_drivers,iot_drivers,web"
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -146,21 +147,17 @@ configure_box_service() {
 
 install_packages() {
     [ -z "${skip_apt}" ] || return 0
-    local missing=() package
-    # avahi-utils holds avahi-browse, which names the address of a printer the network announces by name.
-    for package in avahi-daemon avahi-utils; do
-        dpkg --status "${package}" > /dev/null 2>&1 || missing+=("${package}")
-    done
-    if [ "${#missing[@]}" -gt 0 ]; then
+    # avahi-daemon announces the page of the box on the local network (etc/avahi/services of the system files).
+    if ! dpkg --status avahi-daemon > /dev/null 2>&1; then
         DEBIAN_FRONTEND=noninteractive apt-get update --quiet=2
-        DEBIAN_FRONTEND=noninteractive apt-get install --yes --quiet=2 "${missing[@]}"
+        DEBIAN_FRONTEND=noninteractive apt-get install --yes --quiet=2 avahi-daemon
     fi
 }
 
-remove_vendor_binaries() {
-    local binary
-    for binary in ${REMOVED_BINARIES}; do
-        rm -f -- "${binary}"
+remove_vendor_tunnel() {
+    local file
+    for file in ${VENDOR_TUNNEL_FILES} "${BOX_HOME}/ngrok.yml"; do
+        rm -f -- "${file}"
     done
 }
 
@@ -171,16 +168,16 @@ remove_obsolete_sudoers() {
     rm -f -- "${OBSOLETE_SUDOERS_FILE}"
 }
 
-# Core's image script gives the box user a random password and prints it, which a public build log would
-# keep. The password field is set to exactly "!" so that no password logs in and no hash is kept: SSH with
-# a password works only after the box page has shown one ("SSH password"), which writes a new field.
-# The shadow tools keep the files as they were before the change in /etc/shadow- and /etc/gshadow-, which
-# would still hold the old hash; they are removed, and the next change to an account writes them again.
-lock_box_user_password() {
+# Core's image script gives the account a person logs in with a random password and prints it, which a public
+# build log would keep. The password field is set to exactly "!" so that no password logs in and no hash is kept:
+# SSH with a password works only after the box page has shown one ("Password for shell access"), which writes a
+# new field. The shadow tools keep the files as they were before the change in /etc/shadow- and /etc/gshadow-,
+# which would still hold the old hash; they are removed, and the next change to an account writes them again.
+lock_shell_user_password() {
     local field
-    usermod --password '!' "${BOX_USER}"
-    field="$(getent shadow "${BOX_USER}" | cut --delimiter=: --fields=2)"
-    [ "${field}" = '!' ] || fail "the password of ${BOX_USER} could not be locked"
+    usermod --password '!' "${SHELL_USER}"
+    field="$(getent shadow "${SHELL_USER}" | cut --delimiter=: --fields=2)"
+    [ "${field}" = '!' ] || fail "the password of ${SHELL_USER} could not be locked"
     rm -f -- /etc/shadow- /etc/gshadow-
 }
 
@@ -194,8 +191,8 @@ write_channel() {
     fi
 }
 
-# A box with no screen plugged in at its start would run no X, and its scanner would have no keymap; the firmware
-# is told to report a screen at all times (see lib.sh). The setting lives on the boot partition, which only this
+# A box with no screen plugged in at its start would run no compositor, and its scanner would have no keymap; the
+# firmware is told to report a screen at all times (see lib.sh). The setting lives on the boot partition, which only this
 # script writes, in an image build or an install.
 force_hdmi_hotplug() {
     [ -f "${boot_config}" ] || fail "the firmware configuration ${boot_config} is missing"
@@ -208,6 +205,7 @@ main() {
     local facts series candidate odoo_commit
     require_root
     id "${BOX_USER}" > /dev/null 2>&1 || fail "the box user ${BOX_USER} does not exist on this system"
+    id "${SHELL_USER}" > /dev/null 2>&1 || fail "the user ${SHELL_USER} does not exist on this system"
     command -v git > /dev/null || fail "git is not installed"
     own_box_home
     own_box_trees "${layer_tree}" "${core_tree}"
@@ -229,16 +227,16 @@ main() {
     chown -R "${BOX_USER}:${BOX_USER}" "${layer_tree}" "${core_tree}"
     configure_box_service
     install_packages
-    remove_vendor_binaries
+    remove_vendor_tunnel
     remove_obsolete_sudoers
     write_channel
     force_hdmi_hotplug
     if [ -z "${skip_system}" ]; then
         bash "${layer_tree}/box/system/apply.sh"
     fi
-    lock_box_user_password
+    lock_shell_user_password
     say "layer $(as_box_user git -C "${layer_tree}" rev-parse HEAD) on core ${odoo_commit}, release $(sed -n 's/^release=//p' <<< "${facts}")"
-    say "SSH: use 'SSH password' on the box page"
+    say "SSH: use 'Password for shell access' on the box page"
 }
 
 main

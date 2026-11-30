@@ -27,6 +27,7 @@ import datetime
 import http.client
 import http.server
 import importlib
+import importlib.abc
 import ipaddress
 import json
 import logging
@@ -66,26 +67,30 @@ BOARD_SERIAL = Path('/sys/firmware/devicetree/base/serial-number')
 # The file the software box leaves in its container once it has laid out the files of a box: no box has it.
 SOFTWARE_BOX = Path('/var/lib/softbox/laid-out')
 BOOT_PARTITION = Path('/boot')
-BOX_USER = 'pi'
+BOX_USER = 'odoo'
 TESTS = Path(__file__).resolve().parent
 LAYER_MODULE = TESTS.parent
 BOOT_FILE = LAYER_MODULE / 'boot.py'
 
-CORE = 'odoo.addons.hw_drivers'
+CORE = 'odoo.addons.iot_drivers'
 LAYER = 'odoo.addons.viin_hw_drivers'
-CORE_MODULES = ('hw_drivers', 'hw_escpos', 'hw_posbox_homepage')
+CORE_MODULES = ('iot_drivers',)
 # The module of core whose pages the page of the box is built on; a copy of it links to its files but the Python ones.
 WEB_MODULE = 'web'
-LAYER_MODULES = ('viin_hw_drivers', 'viin_hw_homepage')
+LAYER_MODULES = ('viin_hw_drivers',)
 SECTION = 'iot.box'
 TRUSTED_CERTIFICATES_KEY = 'viin_server_pins'
 # The common name of the certificate every image of core ships, whose private key is public.
 SHIPPED_COMMON_NAME = 'OdooTempIoTBoxCertificate'
+# What core calls a box that is no box: the software box.
+SOFTWARE_BOX_IDENTIFIER = 'test_identifier'
 PROCESS_TIMEOUT = 180
+# What a copy of core changes to serve the routes that it keeps for a Raspberry Pi on any machine.
+EVERY_ROUTE = {', linux_only=True': ''}
 # How long the suite lets the web server of the box take to read its files after a reload before it fails a test.
 WEB_SERVER_READ_TIMEOUT = 30
 # A route of core that changes nothing and that the layer leaves to core: it answers on any started box.
-PING = '/hw_posbox_homepage/ping'
+PING = '/iot_drivers/ping'
 # Where Viindoo publishes the box software: the one host, beside its own server, that the description of the
 # module lets the box software contact.
 SOFTWARE_PUBLISHER = 'github.com'
@@ -96,6 +101,9 @@ ANOTHER_WEB_SITE = 'https://another-site.example'
 restarts = []
 _started = []
 _serving = []
+_core_handlers = []
+# Said in `_core_handlers` when the handler files of the software box loaded the printer files of core.
+PRINTERS_OF_THE_BOX = 'printers of the box'
 # Why the last call of `through_web_server` came back without an answer.
 _no_answer = {'reason': ''}
 # The name under which a file of the layer is loaded on its own in a process that started no box.
@@ -151,8 +159,13 @@ def wait_until(condition, what, timeout=30):
         time.sleep(0.05)
 
 
-def board_serial():
-    return BOARD_SERIAL.read_text().strip('\x00\n')
+def box_identifier():
+    """The identifier core gives the box: the serial number of its board on a box, a fixed one on the software box.
+
+    Core is asked once it is loaded; before, the answer is the fixed one core gives a machine that is not a box.
+    """
+    helpers = sys.modules.get(f'{CORE}.tools.helpers')
+    return helpers.get_identifier() if helpers else SOFTWARE_BOX_IDENTIFIER
 
 
 def as_root(*command, data=None):
@@ -181,6 +194,32 @@ def keep_all_but(*files):
     keep_from_loading(*sorted(names - set(files) - {'boot'}))
 
 
+@contextlib.contextmanager
+def _routes_of_a_box():
+    """Have core define, while the block runs, the routes it defines for a Raspberry Pi only.
+
+    Core leaves out of its page controller the routes that only a board answers (Wi-Fi, the update, the shell
+    password) when it runs on another machine, and decides so when it loads that controller. Everything else of
+    core keeps to what the machine is.
+    """
+    class LinuxOnlyRoutes(importlib.abc.MetaPathFinder):
+
+        @staticmethod
+        def find_spec(name, path=None, target=None):
+            if name == f'{CORE}.controllers.homepage':
+                sys.modules[f'{CORE}.tools.route'].IS_RPI = True
+
+    finder = LinuxOnlyRoutes()
+    sys.meta_path.insert(0, finder)
+    try:
+        yield
+    finally:
+        sys.meta_path.remove(finder)
+        route = sys.modules.get(f'{CORE}.tools.route')
+        if route:
+            route.IS_RPI = core('tools.system').IS_RPI
+
+
 def start(configuration=CONFIGURATION):
     """Start the box in this process as its service does; return once core has finished its own start.
 
@@ -191,12 +230,21 @@ def start(configuration=CONFIGURATION):
     require_software_box()
     if _started:
         return
-    import odoo
+    import odoo.http
+    import odoo.service.server
+    import odoo.tools
 
+    # Core finds the configuration of the box beside the directory the service starts from.
+    sys.path.insert(0, str(Path(odoo.tools.__file__).resolve().parents[2]))
+    if configuration == CONFIGURATION:
+        # Core serves its Wi-Fi, version, password and tunnel routes on a Raspberry Pi only: the box of the suite
+        # serves them as well, for the tests of what the layer does with each.
+        configuration = configuration_file(tempfile.mkdtemp(prefix='box-suite-'), core_changes=EVERY_ROUTE)
     error_stream = sys.stderr
     odoo.tools.config.parse_config(
         ['--config', str(configuration), '--logfile', str(LOG_FILE)], setup_logging=True)
-    odoo.service.server.load_server_wide_modules()
+    with _routes_of_a_box():
+        odoo.service.server.load_server_wide_modules()
     sys.stderr = error_stream
     _replace_effects(core('tools.helpers'))
     _wait_for_core()
@@ -220,13 +268,7 @@ def _replace_effects(helpers):
     def odoo_restart(delay=0):
         restarts.append(delay)
 
-    @contextlib.contextmanager
-    def writable():
-        with helpers.lock:
-            yield
-
     helpers.odoo_restart = odoo_restart
-    helpers.writable = writable
 
 
 def _wait_for_core():
@@ -241,11 +283,48 @@ def _wait_for_core():
         'core to finish its start')
 
 
+def load_core_handlers(start=()):
+    """Have core load the handler files a Raspberry Pi loads: its printer, display, keyboard and scale drivers.
+
+    Core loads none on a machine that is not a box. The files are loaded once per process, through the loader of the
+    layer, which applies the seams that wait for them. The printer files are left out, and the printer interface is
+    not started again, when the software box has loaded them itself (`box_lists_the_printers`).
+
+    :param start: names of interfaces of core to start, as core starts each at the start of a box
+    """
+    helpers = core('tools.helpers')
+    if not _core_handlers:
+        _core_handlers.append(True)
+        if any(driver.__module__.endswith('.printer_driver_L') for driver in core('main').drivers):
+            _core_handlers.append(PRINTERS_OF_THE_BOX)
+        listed = helpers.get_handlers_files_to_load
+
+        def without_the_printers_of_the_box(path):
+            return [name for name in listed(path) if not (box_lists_the_printers() and name.startswith('printer_'))]
+
+        with mock.patch.object(helpers, 'IS_RPI', True), \
+                mock.patch.object(helpers, 'get_handlers_files_to_load', without_the_printers_of_the_box):
+            helpers.load_iot_handlers()
+        # The software box has no NetworkManager, which the drivers of core ask about the Wi-Fi network.
+        core('tools.wifi')._nmcli = lambda *arguments, **options: None
+    for name in start:
+        if name not in _core_handlers and not (name == 'PrinterInterface' and box_lists_the_printers()):
+            core('main').interfaces[name]().start()
+            _core_handlers.append(name)
+
+
+def box_lists_the_printers():
+    """Whether the software box loads the printer files of core by itself, and so starts the printer interface."""
+    return PRINTERS_OF_THE_BOX in _core_handlers
+
+
 def serve():
     """Serve the box started in this process on the port its web server forwards to; once per process."""
     if _serving:
         return
-    import odoo
+    import odoo.http
+    import odoo.service.server
+    import odoo.tools
 
     server = make_server('127.0.0.1', odoo.tools.config['http_port'], odoo.http.root, threaded=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -298,7 +377,9 @@ def _rpc_call(parameters):
 
 def call_route(path, **parameters):
     """The result of a JSON route of the box started in this process, for a caller that is no `BoxCase`."""
-    import odoo
+    import odoo.http
+    import odoo.service.server
+    import odoo.tools
 
     return Client(odoo.http.root).post(path, json=_rpc_call(parameters)).get_json()['result']
 
@@ -497,10 +578,9 @@ def store_box_configuration(**values):
 
 
 def forget_cached_configuration():
-    """Stand for the restart after which core reads its configuration again: it reads it once per process."""
+    """Stand for the restart after which core reads the address of its server again: it keeps it once per process."""
     helpers = sys.modules.get(f'{CORE}.tools.helpers')
     if helpers:
-        helpers.get_conf.cache_clear()
         helpers.get_odoo_server_url.cache_clear()
 
 
@@ -714,12 +794,36 @@ def make_public_from_the_start(authority_pem):
     certifi.where = lambda: str(authorities)
 
 
-def give_a_hardware_address():
-    """Give the machine a network card, as far as the box this process starts can tell; call it before `start`.
+@contextlib.contextmanager
+def an_address():
+    """Give the machine a default gateway on the loopback during the block, so that core finds an address for the box.
 
-    Core asks its server for driver files only once it knows the hardware address of the box.
+    Core ignores its server for as long as it finds no address, and the software box has no network of its own.
     """
     import netifaces
+
+    gateways = {'default': {netifaces.AF_INET: ('127.0.0.1', 'lo')}}
+    with mock.patch.object(netifaces, 'gateways', return_value=gateways):
+        yield
+
+
+def give_a_hardware_address():
+    """Give the machine a network and a network card, as far as the box this process starts can tell; call it
+    before `start`.
+
+    Core reports to its server, and asks it for driver files, only from a box that has an address.
+    """
+    import netifaces
+
+    connect = socket.socket.connect
+
+    def connect_by_the_loopback(self, address):
+        # The address core asks the routing table about is out of reach here; the loopback answers for it.
+        if self.type == socket.SOCK_DGRAM and address[0] == '8.8.8.8':
+            address = ('127.0.0.1', address[1])
+        return connect(self, address)
+
+    socket.socket.connect = connect_by_the_loopback
 
     read = netifaces.ifaddresses
 
@@ -735,13 +839,8 @@ def give_a_hardware_address():
 @contextlib.contextmanager
 def named(name):
     """Give this machine the host name `name` during the block, as far as the box started in this process can tell."""
-    forget = core('tools.helpers').get_hostname.cache_clear
     with mock.patch.object(socket, 'gethostname', return_value=name):
-        forget()
-        try:
-            yield
-        finally:
-            forget()
+        yield
 
 
 def other_host():
@@ -840,7 +939,7 @@ class FakeServer:
         if path == '/iot/setup':
             # What a box gets for a report: the name of its live channel.
             return 200, rpc_result(self.channel)
-        if path in ('/iot/log', '/iot/printer/status'):
+        if path in ('/iot/log', '/iot/box/send_websocket'):
             return 200, rpc_result(True)
         if path == '/iot/get_handlers':
             return 200, b''
@@ -986,7 +1085,8 @@ def start_report(server_wide_modules=None, core_changes=None, changed_signatures
         loaded), 'threads' (one entry per thread in the order they started: 'thread', its class or its
         function for a plain thread, and 'seams_applied', the numbers of the seams applied at that moment,
         ``None`` when the layer was not loaded yet), 'asked' (every host the process asked, see `AskedHosts`)
-        and 'answers' (the status of the GET on each address of `probes`)
+        'answers' (the status of the GET on each address of `probes`) and 'printer_driver' (whether the box has
+        registered the printer driver of core)
     """
     configuration = CONFIGURATION
     if server_wide_modules or core_changes or web_changes or layer_files or script_changes:
@@ -998,7 +1098,9 @@ def start_report(server_wide_modules=None, core_changes=None, changed_signatures
         for name in changed_signatures:
             change_signature(name)
         start(configuration)
-    import odoo
+    import odoo.http
+    import odoo.service.server
+    import odoo.tools
 
     client = Client(odoo.http.root)
     seams = sys.modules.get(f'{LAYER}.seams')
@@ -1007,58 +1109,60 @@ def start_report(server_wide_modules=None, core_changes=None, changed_signatures
         'threads': threads.started,
         'asked': asked.hosts,
         'answers': {path: client.get(path).status_code for path in probes},
+        'printer_driver': any(
+            driver.__module__.endswith('.printer_driver_L') for driver in sys.modules[f'{CORE}.main'].drivers),
     }
 
 
 # What core's update check needs to find to change the code of a box: a server on a series other than the
-# branch the box has checked out. The series is one for which core has no upgrade script to run.
+# branch the box has checked out.
 OTHER_SERIES = '17.0'
-CHECKED_OUT_BRANCH = '18.0'
-CORE_UPDATE_SCRIPT = 'posbox_update.sh'
-CORE_CHECKOUT = '--git-dir=/home/pi/odoo/.git'
+CHECKED_OUT_BRANCH = '19.0'
+# What core's update check does to change the code of a box, besides moving the branch.
+CORE_UPDATE_STEPS = ('checkout', 'update_requirements', 'update_packages', 'misc_migration_updates')
 
 
 @contextlib.contextmanager
 def core_update_possible():
-    """Arrange the checkout of core so that its update check, were it to run, would update the box.
+    """Arrange core so that its update check, were it to run, would update the box.
 
-    A server that says it runs OTHER_SERIES (a `ServerOfASeries` of services_common) makes core rename the
-    branch and run its update script; nothing is run or changed. The commands of the layer, which names its
-    repositories with `-C`, are left alone.
+    Core's check does nothing on a machine that is not a box, and a box has the code to move. A server that says it
+    runs OTHER_SERIES (a `ServerOfASeries` of services_common) then makes the check run each step of CORE_UPDATE_STEPS.
+    Nothing is run or changed: the steps are listed.
 
-    :return: the list of what core did to update, each as [program, *arguments]; empty while core's check
-        does not run
+    :return: the list of the steps core took to update, each as [name, *arguments]; empty while core's check does
+        not run
     """
     updated = []
-    check_output = subprocess.check_output
 
-    def core_command(command):
-        return isinstance(command, (list, tuple)) and any(
-            Path(str(part)).name == CORE_UPDATE_SCRIPT or str(part) == CORE_CHECKOUT for part in command)
+    def note(name):
+        def step(*arguments, **_options):
+            updated.append([name, *map(str, arguments)])
 
-    def answer(command):
-        # What changes the code of the box: its update script, and the git commands that set the branch it follows.
-        if core_command(command) and (CORE_UPDATE_SCRIPT in command[0] or 'branch' in command):
-            updated.append([Path(command[0]).name, *command[1:]])
-            return 0
-        return None
+        return step
 
-    def answering_git(command, *arguments, **options):
-        if core_command(command) and 'ls-remote' in command:
-            return b'0123456789abcdef\trefs/heads/' + OTHER_SERIES.encode()
-        if core_command(command) and 'symbolic-ref' in command:
-            return CHECKED_OUT_BRANCH.encode()
-        return check_output(command, *arguments, **options)
+    def git(*arguments):
+        if arguments[:1] == ('ls-remote',):
+            return f'0123456789abcdef\trefs/heads/{OTHER_SERIES}'
+        if arguments[:1] == ('symbolic-ref',):
+            return CHECKED_OUT_BRANCH
+        return ''
 
-    with _answering_commands(answer), mock.patch.object(subprocess, 'check_output', answering_git):
+    with contextlib.ExitStack() as stack:
+        upgrade = core('tools.upgrade')
+        stack.enter_context(mock.patch.object(upgrade, 'IS_TEST', False))
+        stack.enter_context(mock.patch.object(upgrade, 'git', git))
+        stack.enter_context(mock.patch.object(upgrade, 'check_version_upgrades', note('check_version_upgrades')))
+        for name in CORE_UPDATE_STEPS:
+            stack.enter_context(mock.patch.object(upgrade, name, note(name)))
+        stack.enter_context(mock.patch.object(upgrade, 'odoo_restart', note('odoo_restart')))
         yield updated
 
 
-def start_report_of_a_box_whose_core_could_update(**arguments):
-    """`start_report`, plus 'core_updated': what core did to update the box (see `core_update_possible`)."""
-    with core_update_possible() as updated:
-        report = start_report(**arguments)
-    return dict(report, core_updated=list(updated))
+def start_report_of_a_box_with_a_server(**arguments):
+    """`start_report`, for a box that finds an address: it then reports to its server when it starts."""
+    with an_address():
+        return start_report(**arguments)
 
 
 def configuration_file(directory, server_wide_modules=None, core_changes=None, web_changes=None, layer_files=None,
@@ -1155,7 +1259,10 @@ def change_signature(name):
     module, *path, attribute = name.split('.')
     owner = importlib.import_module(module)
     for part in path:
-        owner = getattr(owner, part)
+        try:
+            owner = getattr(owner, part)
+        except AttributeError:
+            owner = importlib.import_module(f'{owner.__name__}.{part}')
     original = getattr(owner, attribute)
 
     def changed(*arguments, added_by_an_update=None, **options):
@@ -1306,6 +1413,9 @@ class BoxStateCase(unittest.TestCase):
     def setUpClass(cls):
         require_software_box()
         super().setUpClass()
+        # A process the class starts in its setUpClass changes what the box keeps: the next class starts from what
+        # this one found.
+        cls.addClassCleanup(restore_state, save_state())
 
     def setUp(self):
         require_software_box()
@@ -1340,7 +1450,9 @@ class BoxCase(BoxStateCase):
 
     def setUp(self):
         super().setUp()
-        import odoo
+        import odoo.http
+        import odoo.service.server
+        import odoo.tools
 
         del restarts[:]
         self.client = Client(odoo.http.root)
@@ -1368,19 +1480,20 @@ class BoxCase(BoxStateCase):
         return answer['result']
 
     def pair(self, proof=None, **parameters):
-        return self.call('/viin_hw_homepage/pair', proof=proof, **parameters)
+        return self.call('/viin_hw/pair', proof=proof, **parameters)
 
     def unlock(self, code):
         """(answer, unlock proof) of the unlock route; the proof is None when the box gave none."""
-        response = self.request('/viin_hw_homepage/unlock', {'code': code})
+        response = self.request('/viin_hw/unlock', {'code': code})
         return response.get_json()['result'], response.headers.get(layer('lock').PROOF_HEADER)
 
     def report_to(self, server):
         """Have core send `server` its report, which carries the credential; `server` stands for the one core read."""
-        manager = core('main').manager
-        self.addCleanup(setattr, manager, 'server_url', manager.server_url)
-        manager.server_url = server.url
-        manager.send_alldevices()
+        helpers = core('tools.helpers')
+        found = helpers.get_ip
+        with mock.patch.object(helpers, 'get_odoo_server_url', lambda: server.url), \
+                mock.patch.object(helpers, 'get_ip', lambda: found() or '192.0.2.10'):
+            core('main').manager._send_all_devices()
 
     def box_with_server(self, credential, certificate=None, kind=None, **options):
         """Pair the box with a new `FakeServer`, which gives it `credential`.

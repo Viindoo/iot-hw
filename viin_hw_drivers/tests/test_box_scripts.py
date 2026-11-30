@@ -22,6 +22,7 @@ import services_common as box
 BUILD_SCRIPT = box.REPOSITORY / 'box' / 'build' / 'build_image.sh'
 INSTALL_SCRIPT = box.REPOSITORY / 'box' / 'install' / 'install_layer.sh'
 INSTALL_LIBRARY = box.REPOSITORY / 'box' / 'install' / 'lib.sh'
+SOFTBOX_ENTRYPOINT = box.REPOSITORY / 'box' / 'dev' / 'softbox' / 'container' / 'entrypoint.sh'
 RELEASE_CHECK = box.REPOSITORY / 'box' / 'build' / 'check_release.sh'
 APPLY_SCRIPT = box.SYSTEM_FILES / 'apply.sh'
 IMAGE_WORKFLOW = box.REPOSITORY / '.github' / 'workflows' / 'box-image.yml'
@@ -34,6 +35,14 @@ BUILD_APT_PINS = BUILD_APT / 'etc' / 'apt' / 'preferences.d' / 'viindoo-build.pr
 # The text core's image script writes to /etc/apt/apt.conf.d/99acquire-retries.
 CORE_APT_RETRIES = 'Acquire::Retries 16;\n'
 SECRET = 'S3cretFromCore'
+# Where the software box keeps the tree of core, and where in it the image of core keeps the files it copies over the
+# system after its own installation.
+CORE_TREE = Path('/home/pi/odoo')
+CORE_IMAGE_FILES = 'addons/iot_box_image/overwrite_after_init'
+SSH_CONFIGURATION = Path('/etc/ssh/sshd_config')
+SSH_AUTHORITY_KEY = Path('/etc/ssh/ca.pub')
+# The line core's image script appends to the configuration of the SSH server.
+SSH_AUTHORITY_LINE = 'TrustedUserCAKeys /etc/ssh/ca.pub'
 
 
 # The firmware configuration of a box as core's image script leaves it: the stock sections, the last of them [all].
@@ -41,49 +50,68 @@ FIRMWARE_CONFIGURATION = (
     'dtparam=audio=on\n[pi4]\nmax_framebuffers=2\n[all]\ndtoverlay=vc4-fkms-v3d\ndisable_overscan=1\n')
 
 
+def core_file(path):
+    """Read a file of the pinned core.
+
+    :param path: its path in the repository of core
+    :return: its text
+    """
+    done = subprocess.run(['git', '-c', 'safe.directory=*', '-C', str(CORE_TREE), 'show', f'HEAD:{path}'],
+                          capture_output=True, text=True, check=True, timeout=60)
+    return done.stdout
+
+
+def core_image_file(path):
+    """Read a file that the image of core copies over the system, as the pinned core holds it.
+
+    :param path: its path under the files the image copies after its own installation
+    :return: its text
+    """
+    return core_file(f'{CORE_IMAGE_FILES}/{path}')
+
+
 def _bash(program, *arguments, stdin=None):
     return subprocess.run(['bash', '-c', program, '_', *arguments], input=stdin, capture_output=True, text=True,
                           check=False, timeout=60)
 
 
-class TestPasswordCoreChoosesForTheBoxUser(unittest.TestCase):
-    """The image script of core prints the password it sets, on the line after a line that reads "password"."""
+class TestPasswordCoreChoosesForTheShellUser(unittest.TestCase):
+    """The image script of core prints the password it sets on a line of its own that reads "DEFAULT PASSWORD:"."""
+
+    PASSWORD_LINE = f'--- DEFAULT PASSWORD: {SECRET} ---'
 
     def test_the_password_core_prints_is_not_in_the_log_and_the_other_lines_are(self):
         done = _bash('source "$1"; withhold_core_password', str(BUILD_SCRIPT),
-                     stdin=f'first\npassword\n{SECRET}\nlast\n')
+                     stdin=f'first\n{self.PASSWORD_LINE}\nlast\n')
 
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertNotIn(SECRET, done.stdout)
-        self.assertEqual(done.stdout.splitlines()[0:2], ['first', 'password'])
+        self.assertEqual(done.stdout.splitlines()[0], 'first')
         self.assertEqual(done.stdout.splitlines()[-1], 'last')
-        self.assertEqual(len(done.stdout.splitlines()), 4)
+        self.assertEqual(len(done.stdout.splitlines()), 3)
 
     def test_the_password_is_withheld_when_the_log_has_windows_line_ends(self):
-        done = _bash('source "$1"; withhold_core_password', str(BUILD_SCRIPT), stdin=f'password\r\n{SECRET}\r\n')
+        done = _bash('source "$1"; withhold_core_password', str(BUILD_SCRIPT), stdin=f'{self.PASSWORD_LINE}\r\n')
 
         self.assertNotIn(SECRET, done.stdout)
 
     def test_a_command_that_prints_it_and_fails_still_fails_the_build_and_prints_no_password(self):
-        done = _bash(
-            'source "$1"; run_withholding_password bash -c "printf \'password\\n%s\\n\' \\"$2\\"; exit 7"',
-            str(BUILD_SCRIPT), SECRET)
+        done = _bash('source "$1"; run_withholding_password bash -c "echo \\"$2\\"; exit 7"',
+                     str(BUILD_SCRIPT), self.PASSWORD_LINE)
 
         self.assertEqual(done.returncode, 7, done.stderr)
         self.assertNotIn(SECRET, done.stdout + done.stderr)
 
     def test_the_password_core_prints_on_standard_error_is_not_in_the_log_and_the_exit_status_stays_the_commands(self):
-        done = _bash(
-            'source "$1"; run_withholding_password bash -c "printf \'password\\n%s\\n\' \\"$2\\" >&2; exit 5"',
-            str(BUILD_SCRIPT), SECRET)
+        done = _bash('source "$1"; run_withholding_password bash -c "echo \\"$2\\" >&2; exit 5"',
+                     str(BUILD_SCRIPT), self.PASSWORD_LINE)
 
         self.assertEqual(done.returncode, 5, done.stderr)
         self.assertNotIn(SECRET, done.stdout + done.stderr)
 
     def test_a_command_that_prints_it_and_succeeds_passes_the_other_lines_on(self):
-        done = _bash(
-            'source "$1"; run_withholding_password bash -c "printf \'before\\npassword\\n%s\\nafter\\n\' \\"$2\\""',
-            str(BUILD_SCRIPT), SECRET)
+        done = _bash('source "$1"; run_withholding_password bash -c "echo before; echo \\"$2\\"; echo after"',
+                     str(BUILD_SCRIPT), self.PASSWORD_LINE)
 
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertNotIn(SECRET, done.stdout)
@@ -91,8 +119,8 @@ class TestPasswordCoreChoosesForTheBoxUser(unittest.TestCase):
                          ['before', 'after'])
 
 
-class TestBoxUserWithALockedPassword(common.BoxStateCase):
-    """The installer locks the password of the box user (``!``); core still has to be able to set a new one."""
+class TestShellUserWithALockedPassword(common.BoxStateCase):
+    """The installer locks the password of the shell user (``!``); core still has to be able to set a new one."""
 
     @classmethod
     def setUpClass(cls):
@@ -117,7 +145,7 @@ class TestBoxUserWithALockedPassword(common.BoxStateCase):
                               env={'PASSWORD': password, 'SETTING': setting}, capture_output=True, text=True,
                               check=True, timeout=30).stdout
 
-    def test_core_sets_a_working_password_on_a_box_user_whose_password_is_locked(self):
+    def test_core_sets_a_working_password_on_a_shell_user_whose_password_is_locked(self):
         kept = self.shadow_field()
         self.addCleanup(subprocess.run, ['sudo', '-n', 'usermod', '--password', kept, 'pi'], check=False,
                         capture_output=True, timeout=30)
@@ -132,14 +160,14 @@ class TestBoxUserWithALockedPassword(common.BoxStateCase):
         self.assertEqual(self.hash_of(password, field), field)
 
 
-class TestBoxUserLockedByTheInstaller(unittest.TestCase):
-    """Locking the password of the box user leaves no copy of the field it replaced."""
+class TestShellUserLockedByTheInstaller(unittest.TestCase):
+    """Locking the password of the shell user leaves no copy of the field it replaced."""
 
     BACKUPS = ('/etc/shadow-', '/etc/gshadow-')
 
     def installer_function(self):
         text = INSTALL_SCRIPT.read_text().splitlines()
-        start = next(number for number, line in enumerate(text) if line.startswith('lock_box_user_password() {'))
+        start = next(number for number, line in enumerate(text) if line.startswith('lock_shell_user_password() {'))
         end = next(number for number in range(start, len(text)) if text[number] == '}')
         return '\n'.join(text[start:end + 1])
 
@@ -150,8 +178,8 @@ class TestBoxUserLockedByTheInstaller(unittest.TestCase):
                         capture_output=True, timeout=30)
         subprocess.run(['sudo', '-n', 'usermod', '--password', 'x-not-locked', 'pi'], check=True,
                        capture_output=True, timeout=30)
-        program = ('BOX_USER=pi; fail() { echo "$*" >&2; exit 1; }\n' + self.installer_function()
-                   + '\nlock_box_user_password')
+        program = ''.join(('SHELL_USER=pi; fail() { echo "$*" >&2; exit 1; }\n', self.installer_function(),
+                           '\nlock_shell_user_password'))
 
         done = subprocess.run(['sudo', '-n', 'bash', '-c', program], capture_output=True, text=True, check=False,
                               timeout=60)
@@ -218,6 +246,8 @@ class TestLayerInstalledInTheHomeOfAnImage(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.scratch = Path(directory.name)
+        # The installer runs as the user of the operator of the box, who is not the user the suite runs as.
+        self.scratch.chmod(0o755)
         releases = box.Releases(self.scratch / 'remotes')
         self.core_remote = releases.core_remote
         self.core_commit = releases.core_commits[0]
@@ -229,12 +259,12 @@ class TestLayerInstalledInTheHomeOfAnImage(unittest.TestCase):
         releases.git(self.layer_source, 'add', '--all')
         releases.git(self.layer_source, 'commit', '--quiet', '-m', 'layer')
         self.layer_commit = releases.git(self.layer_source, 'rev-parse', 'HEAD')
-        self.box_user = pwd.getpwnam('pi')
+        self.box_user = pwd.getpwnam(common.BOX_USER)
         self.home = self.scratch / 'image-home'
         self.addCleanup(self.sudo, 'rm', '-rf', str(self.home))
         # The home as the image holds it: owned by root, with the configuration core leaves, owned by the box user.
         self.sudo('install', '--directory', '--owner', 'root', '--group', 'root', '--mode', '0755', str(self.home))
-        self.sudo('install', '--owner', 'pi', '--group', 'pi', '--mode', '0600', '/dev/null',
+        self.sudo('install', '--owner', common.BOX_USER, '--group', common.BOX_USER, '--mode', '0600', '/dev/null',
                   str(self.home / 'odoo.conf'))
         self.sudo('tee', str(self.home / 'odoo.conf'), stdin='[options]\nhttp_port = 8069\n')
         # The firmware configuration of the image, which the installer writes the screen setting into.
@@ -264,13 +294,13 @@ class TestLayerInstalledInTheHomeOfAnImage(unittest.TestCase):
         self.sudo('git', '-c', 'safe.directory=*', '-C', str(tree), 'reset', '--hard', '--quiet',
                   self.other_core_commit)
         if not whole_tree_belongs_to_root:
-            self.sudo('chown', '-R', 'pi:pi', str(tree))
+            self.sudo('chown', '-R', f'{common.BOX_USER}:{common.BOX_USER}', str(tree))
         self.sudo('install', '--directory', '--owner', 'root', '--group', 'root', str(tree / 'addons'),
-                  str(tree / 'addons' / 'point_of_sale'))
+                  str(tree / 'addons' / 'iot_box_image'))
         self.sudo('install', '--owner', 'root', '--group', 'root', '/dev/null',
-                  str(tree / 'addons' / 'point_of_sale' / '__manifest__.py'))
+                  str(tree / 'addons' / 'iot_box_image' / '__manifest__.py'))
         self.sudo('chown', 'root:root', str(tree))
-        for dotfile in ('.bashrc', '.inputrc', '.vimrc', '.xsession'):
+        for dotfile in ('.bashrc', '.inputrc', '.vimrc'):
             self.sudo('install', '--owner', 'root', '--group', 'root', '/dev/null', str(self.home / dotfile))
 
     def copy_existing_layer_tree(self):
@@ -286,8 +316,9 @@ class TestLayerInstalledInTheHomeOfAnImage(unittest.TestCase):
             capture_output=True, text=True, check=False, timeout=300)
 
     def as_box_user(self, *command):
-        return subprocess.run(['sudo', '-n', 'runuser', '-u', 'pi', '--', 'env', f'HOME={self.home}', *command],
-                              capture_output=True, text=True, check=False, timeout=60)
+        return subprocess.run(
+            ['sudo', '-n', 'runuser', '-u', common.BOX_USER, '--', 'env', f'HOME={self.home}', *command],
+            capture_output=True, text=True, check=False, timeout=60)
 
     def head_as_box_user(self, tree):
         """Read a commit the way the box software reads it: by git, as the box user, with no exception.
@@ -371,12 +402,65 @@ class TestLayerInstalledInTheHomeOfAnImage(unittest.TestCase):
         written = self.as_box_user('touch', str(staged))
         self.assertEqual(written.returncode, 0, written.stderr)
 
+    def test_box_service_loads_the_layer_before_the_box_module_of_core_and_the_web_module(self):
+        done = self.install()
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        options = _parse(self.home / 'odoo.conf')['options']
+        self.assertEqual(options['server_wide_modules'], 'viin_hw_drivers,iot_drivers,web')
+        self.assertEqual(options['addons_path'], f'{self.home}/odoo/addons,{self.home}/iot-hw')
+
+    def test_core_tree_follows_the_public_repository_of_viindoo_whatever_remote_the_image_left_it(self):
+        self.copy_core_tree_as_the_image_script_does(whole_tree_belongs_to_root=False)
+        self.sudo('git', '-c', 'safe.directory=*', '-C', str(self.home / 'odoo'), 'remote', 'set-url', 'origin',
+                  'https://github.com/odoo/odoo.git')
+
+        done = self.install()
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        remote = self.as_box_user('git', '-C', str(self.home / 'odoo'), 'remote', 'get-url', 'origin')
+        self.assertEqual(remote.stdout.strip(), 'https://github.com/Viindoo/odoo.git')
+
+    def test_core_tree_the_installer_makes_follows_the_public_repository_of_viindoo(self):
+        done = self.install()
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        remote = self.as_box_user('git', '-C', str(self.home / 'odoo'), 'remote', 'get-url', 'origin')
+        self.assertEqual(remote.stdout.strip(), 'https://github.com/Viindoo/odoo.git')
+
+    def test_home_of_the_box_belongs_to_the_box_user_and_stays_open_to_the_group_of_the_user_people_log_in_with(self):
+        done = self.install()
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        home = self.home.stat()
+        self.assertEqual(home.st_uid, self.box_user.pw_uid)
+        self.assertEqual(home.st_gid, pwd.getpwnam('pi').pw_gid)
+        self.assertEqual(stat.S_IMODE(home.st_mode), 0o775)
+
+    def test_third_party_tunnel_and_what_starts_it_are_removed_from_the_box(self):
+        left = ['/usr/bin/ngrok', '/etc/systemd/system/odoo-ngrok.service',
+                '/etc/systemd/system/multi-user.target.wants/odoo-ngrok.service', str(self.home / 'ngrok.yml')]
+        for file in left:
+            self.sudo('install', '-D', '--owner', 'root', '--group', 'root', '/dev/null', file)
+            self.addCleanup(self.sudo, 'rm', '-f', file)
+
+        done = self.install()
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([file for file in left if Path(file).exists()], [])
+
+    def test_password_of_the_user_people_log_in_with_is_locked_by_the_install(self):
+        done = self.install()
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.sudo('getent', 'shadow', 'pi').stdout.strip().split(':')[1], '!')
+
 
 class TestImageBuildRefusesAReleaseTheWorkflowDidNotCheck(unittest.TestCase):
     """The build reads the tag itself and agrees with what the release workflow checked before it needs any tool."""
 
-    CANDIDATE_TAG = 'box-18.0-rc.1'
-    SUPPORTED_TAG = 'box-18.0-1.0'
+    CANDIDATE_TAG = 'box-19.0-rc.1'
+    SUPPORTED_TAG = 'box-19.0-1.0'
 
     def git(self, *arguments):
         done = subprocess.run(['git', '-c', 'user.name=Box Test', '-c', 'user.email=box@example.invalid',
@@ -385,7 +469,7 @@ class TestImageBuildRefusesAReleaseTheWorkflowDidNotCheck(unittest.TestCase):
         return done.stdout.strip()
 
     def commit_pointer(self, release, candidate):
-        pointer = {'release': release, 'series': '18.0', 'odoo_commit': 'a' * 40, 'min_image': '1.0',
+        pointer = {'release': release, 'series': '19.0', 'odoo_commit': 'a' * 40, 'min_image': '1.0',
                    'candidate': candidate}
         (Path(self.repository) / 'box-release.json').write_text(json.dumps(pointer))
         self.git('add', 'box-release.json')
@@ -449,16 +533,16 @@ class TestPublishedChecksums(unittest.TestCase):
 
     def test_checksum_file_lists_only_the_image_so_a_reader_who_downloaded_nothing_else_gets_a_pass(self):
         with tempfile.TemporaryDirectory(prefix='box-suite-') as directory:
-            work, posbox, output, reader = (Path(directory, name) for name in ('work', 'posbox', 'out', 'reader'))
-            for folder in (work, posbox, output, reader):
+            work, image, output, reader = (Path(directory, name) for name in ('work', 'image', 'out', 'reader'))
+            for folder in (work, image, output, reader):
                 folder.mkdir()
-            (posbox / 'iotbox.img').write_bytes(b'bytes of an image')
+            (image / 'iotbox.img').write_bytes(b'bytes of an image')
             (work / 'manifest.txt').write_text('image: viindoo-iot-box\n')
             # The compressor is not the matter here: it only has to write the file that is published.
-            program = ('xz() { cat "${posbox_dir}/iotbox.img"; }\n'
-                       'source "$1"; work=$2; posbox_dir=$3; output=$4; image_name=iotbox.img.xz; publish_files')
+            program = ('xz() { cat "${image_dir}/iotbox.img"; }\n'
+                       'source "$1"; work=$2; image_dir=$3; output=$4; image_name=iotbox.img.xz; publish_files')
 
-            published = _bash(program, str(BUILD_SCRIPT), str(work), str(posbox), str(output))
+            published = _bash(program, str(BUILD_SCRIPT), str(work), str(image), str(output))
             for name in ('iotbox.img.xz', 'SHA256SUMS'):
                 (reader / name).write_bytes((output / name).read_bytes())
             check = subprocess.run(['sha256sum', '--check', 'SHA256SUMS'], cwd=reader, capture_output=True,
@@ -476,7 +560,8 @@ class TestVendorWordsOfThePageTexts(unittest.TestCase):
 
     def test_the_vendor_naming_a_kind_of_server_is_found(self):
         for text in ('Connect to your Odoo Community server', 'your own Odoo Community server with the Viindoo apps',
-                     'm\u00e1y ch\u1ee7 Odoo Community c\u1ee7a ri\u00eang b\u1ea1n', 'Odoo Community.', 'Odoo Community'):
+                     'm\u00e1y ch\u1ee7 Odoo Community c\u1ee7a ri\u00eang b\u1ea1n', 'Odoo Community.',
+                     'Odoo Community'):
             with self.subTest(text=text):
                 self.assertTrue(self.vendor_words(text))
 
@@ -494,13 +579,14 @@ class TestVendorWordsOfThePageTexts(unittest.TestCase):
 
     def test_the_viindoo_names_of_servers_and_of_the_box_are_not_the_vendor(self):
         for text in ('The server can be Viindoo Cloud, or your own Viindoo server.',
-                     'M\u00e1y ch\u1ee7 c\u00f3 th\u1ec3 l\u00e0 Viindoo Cloud, ho\u1eb7c m\u00e1y ch\u1ee7 Viindoo c\u1ee7a ri\u00eang b\u1ea1n.',
+                     'M\u00e1y ch\u1ee7 c\u00f3 th\u1ec3 l\u00e0 Viindoo Cloud, ho\u1eb7c m\u00e1y ch\u1ee7 Viindoo '
+                     'c\u1ee7a ri\u00eang b\u1ea1n.',
                      'Viindoo IoT Box', 'viindoo.com'):
             with self.subTest(text=text):
                 self.assertEqual(self.vendor_words(text), [])
 
     def test_a_series_number_is_found_and_a_version_of_another_shape_is_not(self):
-        self.assertTrue(self.vendor_words('Works with 18.0'))
+        self.assertTrue(self.vendor_words('Works with 19.0'))
         self.assertEqual(self.vendor_words('Image 1.0, address 192.0.2.1, 118.04'), [])
 
 
@@ -531,8 +617,9 @@ class TestKeysOfThePageTexts(unittest.TestCase):
         self.assertEqual(self.missing(**{'en.json': {'save': 'Save'}, 'vi.json': {'save': 'L\u01b0u'}}), [])
 
     def test_the_texts_of_the_box_page_hold_the_same_keys_in_every_language(self):
-        directory = box.REPOSITORY / 'viin_hw_homepage' / 'static' / 'src' / 'app' / 'i18n'
+        directory = box.REPOSITORY / 'viin_hw_drivers' / 'static' / 'src' / 'app' / 'i18n'
         texts = {file.name: json.loads(file.read_text(encoding='utf-8')) for file in directory.glob('*.json')}
+        self.assertEqual(sorted(texts), ['en.json', 'vi.json'])
         self.assertEqual(self.missing(**texts), [])
 
 
@@ -565,8 +652,13 @@ class TestSystemFilesOfTheBox(unittest.TestCase):
         self.assertEqual(installed.returncode, 0, installed.stdout + installed.stderr)
         listed = self.listed_files()
         files = {path: Path('/', path) for path in listed}
-        tree = {path.relative_to(box.SYSTEM_FILES).as_posix() for path in box.SYSTEM_FILES.rglob('*')
-                if path.is_file() and path.relative_to(box.SYSTEM_FILES).as_posix() not in ('apply.sh', 'README.md')}
+
+        def shipped(path):
+            relative = path.relative_to(box.SYSTEM_FILES).as_posix()
+            is_file = path.is_file() and '__pycache__' not in path.parts
+            return is_file and relative not in ('apply.sh', 'README.md')
+
+        tree = {path.relative_to(box.SYSTEM_FILES).as_posix() for path in box.SYSTEM_FILES.rglob('*') if shipped(path)}
 
         self.assertEqual(set(listed), tree)
         for path, mode in listed.items():
@@ -596,9 +688,282 @@ class TestSystemFilesOfTheBox(unittest.TestCase):
         self.assertEqual(policy.stat().st_uid, 0)
 
 
+class TestImageKeepsNothingAViindooBoxMustNot(unittest.TestCase):
+    """``check_release.sh image`` reads the files of an image, or of a box laid out as one: core's image starts the
+    box by moving its tree to the head of the upstream repository, trusts an SSH certificate authority and lists the
+    system logs on the web server, and none of that may be left."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name, 'root')
+        (self.root / 'etc' / 'ssh' / 'sshd_config.d').mkdir(parents=True)
+        (self.root / 'etc' / 'nginx' / 'conf.d').mkdir(parents=True)
+        (self.root / 'etc' / 'ssh' / 'sshd_config').write_text('Port 22\n')
+
+    def check(self, root=None):
+        return subprocess.run(['bash', str(RELEASE_CHECK), 'image', str(root or self.root)], capture_output=True,
+                              text=True, check=False, timeout=60)
+
+    def put(self, path, text):
+        (self.root / path).write_text(text)
+
+    def test_files_that_hold_none_of_it_are_accepted(self):
+        self.put('etc/rc.local', '#!/bin/sh -e\nmkdir -p /var/run/odoo\nexit 0\n')
+
+        done = self.check()
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_a_root_with_none_of_the_files_is_accepted(self):
+        self.assertEqual(self.check(self.root / 'etc' / 'ssh').returncode, 0)
+
+    def test_rc_local_of_core_that_moves_the_core_tree_to_the_upstream_head_is_refused_and_named(self):
+        self.put('etc/rc.local', core_image_file('etc/rc.local'))
+
+        done = self.check()
+
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('etc/rc.local', done.stderr)
+
+    def test_rc_local_that_runs_git_with_certificate_checks_off_is_refused(self):
+        self.put('etc/rc.local', 'sudo -u odoo GIT_SSL_NO_VERIFY=1 git fetch origin 19.0\n')
+
+        self.assertEqual(self.check().returncode, 1)
+
+    def test_rc_local_that_only_names_git_in_a_comment_or_a_longer_word_is_accepted(self):
+        self.put('etc/rc.local', '# it never runs git\nlogger github.com\n')
+
+        self.assertEqual(self.check().returncode, 0)
+
+    def test_ssh_server_that_trusts_a_certificate_authority_is_refused_whatever_the_case_of_the_keyword(self):
+        for line in (SSH_AUTHORITY_LINE, 'trustedusercakeys /etc/ssh/ca.pub', '  TRUSTEDUSERCAKEYS /etc/ssh/ca.pub'):
+            with self.subTest(line=line):
+                self.put('etc/ssh/sshd_config', f'Port 22\n{line}\n')
+
+                done = self.check()
+
+                self.assertEqual(done.returncode, 1)
+                self.assertIn('etc/ssh/sshd_config', done.stderr)
+
+    def test_certificate_authority_trusted_from_a_file_of_the_configuration_directory_is_refused(self):
+        self.put('etc/ssh/sshd_config.d/10-authority.conf', f'{SSH_AUTHORITY_LINE}\n')
+
+        done = self.check()
+
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('sshd_config.d/10-authority.conf', done.stderr)
+
+    def test_certificate_authority_that_is_only_named_in_a_comment_is_accepted(self):
+        self.put('etc/ssh/sshd_config', f'# {SSH_AUTHORITY_LINE}\n')
+
+        self.assertEqual(self.check().returncode, 0)
+
+    def test_public_key_of_a_certificate_authority_left_in_the_image_is_refused(self):
+        self.put('etc/ssh/ca.pub', 'ssh-ed25519 AAAA authority\n')
+
+        done = self.check()
+
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('etc/ssh/ca.pub', done.stderr)
+
+    def test_web_server_configuration_of_core_that_lists_the_system_logs_is_refused_and_named(self):
+        self.put('etc/nginx/conf.d/iot.conf', core_image_file('etc/nginx/conf.d/iot.conf'))
+
+        done = self.check()
+
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('etc/nginx/conf.d/iot.conf', done.stderr)
+        self.assertIn('/odoo-logs', done.stderr)
+
+    def handler(self, directory, name):
+        path = self.root / 'home' / 'pi' / directory / 'iot_handlers' / 'drivers' / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('')
+        return path
+
+    def test_simulated_device_of_the_software_box_left_in_a_handler_directory_is_refused_and_named(self):
+        for directory in ('odoo/addons/iot_drivers', 'iot-hw/viin_hw_drivers'):
+            with self.subTest(directory=directory):
+                file = self.handler(directory, 'SimulatedScaleDriver.py')
+
+                done = self.check()
+
+                self.assertEqual(done.returncode, 1)
+                self.assertIn(f'{directory}/iot_handlers/drivers/SimulatedScaleDriver.py', done.stderr)
+                file.unlink()
+
+    def test_simulated_devices_the_layer_keeps_for_developers_are_accepted_as_no_box_service_loads_them(self):
+        for kind, name in (('drivers', 'SimulatedScaleDriver.py'), ('interfaces', 'SimulatedPrinterInterface.py')):
+            path = self.root / 'home' / 'pi' / 'iot-hw' / 'box' / 'dev' / 'softbox' / 'iot_handlers' / kind / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('')
+
+        done = self.check()
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_handler_file_of_the_layer_that_simulates_nothing_is_accepted(self):
+        self.handler('iot-hw/viin_hw_drivers', 'upa_q_scale_driver.py')
+
+        self.assertEqual(self.check().returncode, 0)
+
+    def test_software_box_keeps_its_simulated_devices_by_design(self):
+        self.handler('iot-hw/viin_hw_drivers', 'SimulatedScaleDriver.py')
+        (self.root / 'var' / 'lib' / 'softbox').mkdir(parents=True)
+        (self.root / 'var' / 'lib' / 'softbox' / 'laid-out').write_text('')
+
+        self.assertEqual(self.check().returncode, 0)
+
+    def test_every_finding_is_reported_and_not_only_the_first(self):
+        self.put('etc/rc.local', core_image_file('etc/rc.local'))
+        self.put('etc/ssh/ca.pub', 'ssh-ed25519 AAAA authority\n')
+        self.put('etc/nginx/conf.d/iot.conf', core_image_file('etc/nginx/conf.d/iot.conf'))
+
+        done = self.check()
+
+        self.assertEqual(done.returncode, 1)
+        for named in ('etc/rc.local', 'etc/ssh/ca.pub', 'etc/nginx/conf.d/iot.conf'):
+            self.assertIn(named, done.stderr)
+
+    def test_directory_that_does_not_exist_is_refused(self):
+        self.assertNotEqual(self.check(self.root / 'nowhere').returncode, 0)
+
+    def test_system_files_of_the_layer_keep_none_of_it(self):
+        done = self.check(box.SYSTEM_FILES)
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_image_that_keeps_one_of_them_is_refused_by_the_verification_of_the_build(self):
+        (self.root / 'boot').mkdir()
+        (self.root / 'boot' / 'config.txt').write_text(FIRMWARE_CONFIGURATION + 'hdmi_force_hotplug=1\n')
+        self.put('etc/rc.local', core_image_file('etc/rc.local'))
+
+        done = _bash('source "$1"; root="$2"; verify_and_describe_image', str(BUILD_SCRIPT), str(self.root))
+
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('etc/rc.local', done.stderr)
+
+
+class TestSystemFilesOfTheLayerTakeTheImageOfCoreAway(unittest.TestCase):
+    """``apply.sh`` runs on an image and after each update: what core's image leaves behind that a Viindoo box does
+    not keep is replaced or taken out, whichever box it runs on."""
+
+    @staticmethod
+    def apply():
+        return TestSystemFilesOfTheBox.apply()
+
+    @staticmethod
+    def put(path, text):
+        common.as_root('tee', str(path), data=text.encode())
+
+    def keep_as_it_is(self, path):
+        """Put `path` back, when the test ends, as it was: its content, or its absence."""
+        path = Path(path)
+        if path.exists():
+            kept = path.read_bytes()
+            self.addCleanup(common.as_root, 'tee', str(path), data=kept)
+        else:
+            self.addCleanup(common.as_root, 'rm', '-f', str(path))
+
+    def test_rc_local_of_core_is_replaced_by_one_that_never_touches_the_core_tree(self):
+        rc_local = Path('/etc/rc.local')
+        self.keep_as_it_is(rc_local)
+        self.put(rc_local, core_image_file('etc/rc.local'))
+
+        done = self.apply()
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(rc_local.read_text(), (box.SYSTEM_FILES / 'etc' / 'rc.local').read_text())
+        self.assertEqual(stat.S_IMODE(rc_local.stat().st_mode), 0o755)
+        self.assertEqual(subprocess.run(['bash', str(RELEASE_CHECK), 'image', '/'], capture_output=True, text=True,
+                                        check=False, timeout=60).returncode, 0)
+
+    def test_rc_local_of_the_layer_does_what_core_does_at_the_end_of_the_start_but_the_update_of_its_tree(self):
+        def commands(text):
+            return {line.strip() for line in text.splitlines() if line.strip() and not line.lstrip().startswith('#')}
+
+        core = commands(core_image_file('etc/rc.local'))
+        layer = commands((box.SYSTEM_FILES / 'etc' / 'rc.local').read_text())
+
+        self.assertEqual(layer - core, set(), 'the layer adds a command that core does not run')
+        # What the layer leaves out, line by line: the start of the access point script of the older box software,
+        # which is not in the tree, and the update of the core tree. A new command of core is not in this set.
+        self.assertEqual(core - layer, {
+            'start_wifi=/home/pi/odoo/addons/point_of_sale/tools/posbox/configuration/wireless_ap.sh',
+            'if [ -f $start_wifi ]; then',
+            '$start_wifi &',
+            'cd /home/pi/odoo',
+            'localbranch=$(sudo -u odoo git symbolic-ref -q --short HEAD)',
+            'localremote=$(sudo -u odoo git config branch.$localbranch.remote)',
+            'sudo -u odoo rm -f /home/pi/odoo/.git/shallow.lock',
+            'sudo -u odoo git remote set-url "${localremote}" "https://github.com/odoo/odoo.git"',
+            'sudo -u odoo GIT_SSL_NO_VERIFY=1 git fetch "${localremote}" "${localbranch}" --depth=1',
+            'sudo -u odoo git reset --hard FETCH_HEAD',
+        })
+
+    def test_ssh_certificate_authority_of_core_is_taken_out_of_the_configuration_and_the_key_is_removed(self):
+        self.keep_as_it_is(SSH_CONFIGURATION)
+        self.keep_as_it_is(SSH_AUTHORITY_KEY)
+        self.put(SSH_CONFIGURATION, f'Port 22\n{SSH_AUTHORITY_LINE}\nPermitRootLogin no\n')
+        self.put(SSH_AUTHORITY_KEY, 'ssh-ed25519 AAAA authority\n')
+
+        done = self.apply()
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(SSH_CONFIGURATION.read_text(), 'Port 22\nPermitRootLogin no\n')
+        self.assertFalse(SSH_AUTHORITY_KEY.exists())
+
+    def test_ssh_server_that_trusts_no_authority_is_left_as_it_is_and_a_second_run_changes_nothing(self):
+        self.keep_as_it_is(SSH_CONFIGURATION)
+        self.put(SSH_CONFIGURATION, 'Port 22\n')
+        self.apply()
+        before = SSH_CONFIGURATION.stat()
+
+        again = self.apply()
+
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        self.assertEqual(SSH_CONFIGURATION.read_text(), 'Port 22\n')
+        self.assertEqual(SSH_CONFIGURATION.stat().st_mtime_ns, before.st_mtime_ns)
+
+    def test_authority_trusted_from_a_file_of_the_configuration_directory_is_taken_out_too(self):
+        directory = Path('/etc/ssh/sshd_config.d')
+        file = directory / '50-authority.conf'
+        common.as_root('mkdir', '-p', str(directory))
+        self.addCleanup(common.as_root, 'rm', '-rf', str(file))
+        if not directory.exists() or not any(directory.iterdir()):
+            self.addCleanup(common.as_root, 'rmdir', '--ignore-fail-on-non-empty', str(directory))
+        self.put(file, f'{SSH_AUTHORITY_LINE}\nPasswordAuthentication yes\n')
+
+        done = self.apply()
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(file.read_text(), 'PasswordAuthentication yes\n')
+
+    def test_web_server_configuration_of_core_is_replaced_and_the_system_logs_are_not_served(self):
+        configuration = Path('/etc/nginx/conf.d/iot.conf')
+        self.keep_as_it_is(configuration)
+        self.put(configuration, core_image_file('etc/nginx/conf.d/iot.conf'))
+
+        done = self.apply()
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        layer_file = box.SYSTEM_FILES / 'etc' / 'nginx' / 'conf.d' / 'iot.conf'
+        self.assertEqual(configuration.read_bytes(), layer_file.read_bytes())
+        served = common.as_root('nginx', '-T')
+        self.assertNotIn('/odoo-logs', served.stdout.decode() + served.stderr.decode())
+
+    def test_box_laid_out_like_an_image_and_given_the_system_files_of_the_layer_keeps_nothing_it_must_not(self):
+        done = subprocess.run(['bash', str(RELEASE_CHECK), 'image', '/'], capture_output=True, text=True, check=False,
+                              timeout=60)
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+
 FIRMWARE_CASES = {
     'last section is all': (FIRMWARE_CONFIGURATION, FIRMWARE_CONFIGURATION + 'hdmi_force_hotplug=1\n'),
-    'last section is another one': ('[all]\na=1\n[cm4]\nb=2\n', '[all]\na=1\n[cm4]\nb=2\n[all]\nhdmi_force_hotplug=1\n'),
+    'last section is another one': (
+        '[all]\na=1\n[cm4]\nb=2\n', '[all]\na=1\n[cm4]\nb=2\n[all]\nhdmi_force_hotplug=1\n'),
     'no section and no end of line': ('a=1', 'a=1\n[all]\nhdmi_force_hotplug=1\n'),
     'another value in the last all': ('[all]\nhdmi_force_hotplug=0\na=1\n', '[all]\nhdmi_force_hotplug=1\na=1\n'),
     'set only in an earlier section': ('[pi4]\nhdmi_force_hotplug=1\n[all]\na=1\n',
@@ -647,6 +1012,180 @@ class TestFirmwareScreenSetting(unittest.TestCase):
                 self.config.write_text(before)
 
                 self.assertEqual(self.firmware('check').returncode, 1)
+
+
+class TestSoftboxChecksOutTheCoreOfTheBox(unittest.TestCase):
+    """The tree of core of the software box holds the paths the tree of core of a box holds, from the same list."""
+
+    def test_container_checks_out_the_paths_of_core_the_installer_lists(self):
+        lines = SOFTBOX_ENTRYPOINT.read_text().splitlines()
+        start = next(number for number, line in enumerate(lines) if line.startswith('core_sparse_paths() {'))
+        end = next(number for number in range(start, len(lines)) if lines[number] == '}')
+        function = '\n'.join(lines[start:end + 1])
+
+        of_the_container = _bash(f'LAYER_SOURCE="$1"\n{function}\ncore_sparse_paths', str(box.REPOSITORY))
+        of_the_installer = _bash('source "$1"; printf "%s\\n" "${CORE_SPARSE_PATHS}"', str(INSTALL_LIBRARY))
+
+        self.assertEqual(of_the_container.returncode, 0, of_the_container.stderr)
+        self.assertTrue(of_the_installer.stdout.split())
+        self.assertEqual(of_the_container.stdout.split(), of_the_installer.stdout.split())
+
+
+class TestWheelOfCoreIsFoundWhereverTheBuildHostRuns(unittest.TestCase):
+    """The requirements file of core names its wheel by a path that starts at the root of the core tree whenever the
+    kernel of the machine does not say it is a Raspberry Pi, as the kernel of a build host does not; the image script of
+    core runs pip with the root of the image as the current directory, so the path has to end at the wheel there."""
+
+    WHEEL = Path('home/pi/odoo/addons/iot_box_image/configuration/aiortc-1.4.0-py3-none-any.whl')
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.scratch = Path(directory.name)
+
+    def image_after_core_copied_its_files(self):
+        """An image root as the image script of core has it when it runs pip: the files of the overwrite directory
+        copied over the root, and the wheel in the core tree."""
+        image, root = self.scratch / 'image', self.scratch / 'root'
+        (image / 'overwrite_before_init').mkdir(parents=True)
+        (root / self.WHEEL).parent.mkdir(parents=True)
+        (root / self.WHEEL).write_bytes(b'wheel')
+        done = _bash(
+            'source "$1"; image_dir="$2"; place_core_requirements_link; cp -a "$2"/overwrite_before_init/. "$3"',
+            str(BUILD_SCRIPT), str(image), str(root))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return root
+
+    def test_path_from_the_root_of_the_image_ends_at_the_wheel_of_core(self):
+        root = self.image_after_core_copied_its_files()
+
+        self.assertEqual(
+            (root / 'addons' / 'iot_box_image' / 'configuration' / self.WHEEL.name).read_bytes(), b'wheel')
+
+    def test_link_of_the_build_leaves_the_image_a_customer_writes(self):
+        root = self.image_after_core_copied_its_files()
+
+        removed = _bash('source "$1"; root="$2"; remove_core_requirements_link', str(BUILD_SCRIPT), str(root))
+
+        self.assertEqual(removed.returncode, 0, removed.stderr)
+        self.assertFalse((root / 'addons').exists() or (root / 'addons').is_symlink())
+        self.assertTrue((root / self.WHEEL).is_file())
+
+    def test_image_that_still_holds_the_link_of_the_build_is_refused(self):
+        root = self.image_after_core_copied_its_files()
+
+        done = _bash('source "$1"; root="$2"; refuse_core_requirements_link', str(BUILD_SCRIPT), str(root))
+
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('/addons', done.stderr)
+
+    def test_image_without_the_link_is_not_refused(self):
+        root = self.scratch / 'root'
+        root.mkdir()
+
+        done = _bash('source "$1"; root="$2"; refuse_core_requirements_link', str(BUILD_SCRIPT), str(root))
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+
+class TestTunnelProgramIsNeverDownloaded(unittest.TestCase):
+    """The image script of core downloads a third-party tunnel program from a host of its maker unless it finds one
+    in the files it copies into the image; the box does not carry the program, so the build never lets it download."""
+
+    def test_a_file_stands_in_the_place_where_the_image_script_of_core_looks_for_the_tunnel_program(self):
+        with tempfile.TemporaryDirectory() as directory:
+            done = _bash('source "$1"; image_dir="$2"; skip_tunnel_download', str(BUILD_SCRIPT), directory)
+
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertTrue(Path(directory, 'overwrite_before_init', 'usr', 'bin', 'ngrok').is_file())
+
+    def run_download_of_core(self, stand_in):
+        """Run the download step of the image script of core, as the build does, with a git, a wget and the tools
+        of the image script that only record what they are asked.
+
+        :param stand_in: whether the build puts the stand-in of the tunnel program first
+        :return: the files the step asked wget to download
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory, 'image')
+            programs = Path(directory, 'programs')
+            (image / 'build_utils').mkdir(parents=True)
+            programs.mkdir()
+            (image / 'build_utils' / 'download_requirements.sh').write_text(
+                core_file('addons/iot_box_image/build_utils/download_requirements.sh'))
+            (image / 'build_utils' / 'methods.sh').write_text(core_file('addons/iot_box_image/build_utils/methods.sh'))
+            (image / 'build_utils' / 'sparse-checkout').write_text('addons/web\n')
+            (image / '2024-raspios-lite.img').write_text('')
+            asked = Path(directory, 'asked')
+            recorders = {
+                'wget': 'echo "$*" >> "%s"\n' % asked,
+                'unxz': 'exit 0\n', 'unzip': 'exit 0\n', 'tar': 'exit 0\n',
+                'git': ('case "$1" in\n'
+                        '  branch) echo main ;;\n'
+                        '  config) echo origin ;;\n'
+                        '  remote) echo https://github.com/Viindoo/odoo.git ;;\n'
+                        '  clone) mkdir -p "${@: -1}/.git/info" ;;\n'
+                        'esac\n'),
+            }
+            for name, body in recorders.items():
+                (programs / name).write_text(f'#!/usr/bin/env bash\n{body}')
+                (programs / name).chmod(0o755)
+            skip = 'skip_tunnel_download; ' if stand_in else ''
+            program = (f'source "$1"; image_dir="$2"; {skip}source "$2/build_utils/methods.sh"; '
+                       'OVERWRITE_FILES_BEFORE_INIT_DIR="$2/overwrite_before_init"; BUILD_UTILS_DIR="$2/build_utils"; '
+                       'cd "$2"; source "$2/build_utils/download_requirements.sh" "$2"')
+            done = subprocess.run(
+                ['bash', '-c', f'PATH="{programs}:$PATH"; {program}', '_', str(BUILD_SCRIPT), str(image)],
+                input='main\nViindoo\n', capture_output=True, text=True, check=False, timeout=60)
+
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            return asked.read_text().split('\n') if asked.exists() else []
+
+    def test_image_script_of_core_downloads_nothing_from_the_maker_of_the_tunnel_program_once_the_stand_in_is_put(self):
+        self.assertEqual([line for line in self.run_download_of_core(stand_in=True) if line], [])
+
+    def test_image_script_of_core_downloads_the_tunnel_program_when_no_stand_in_is_put(self):
+        asked = self.run_download_of_core(stand_in=False)
+
+        self.assertTrue([line for line in asked if 'ngrok' in line], asked)
+
+    def test_the_tunnel_program_and_its_unit_are_among_what_the_verification_of_the_image_refuses(self):
+        done = _bash('source "$1"; echo "${REMOVED_FROM_IMAGE}"', str(BUILD_SCRIPT))
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        for path in ('usr/bin/ngrok', 'etc/systemd/system/odoo-ngrok.service'):
+            self.assertIn(path, done.stdout.split())
+
+
+class TestKeyPairOfTheCertificateAuthorityOfCore(unittest.TestCase):
+    """The image script of core makes the key pair of an SSH certificate authority in the directory it runs in; the
+    box trusts none, so the private key is not left there, whether that script succeeds or fails."""
+
+    def run_build_step(self, status, cleaned_up_at_exit):
+        """Run the step of the build that runs the image script of core, which makes the key pair and ends as told.
+
+        :param status: the exit status of the image script
+        :param cleaned_up_at_exit: whether the build cleans up when it ends, as it does when it runs
+        :return: the result and the directory the script worked in
+        """
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        program = ('source "$1"; image_dir="$2"; '
+                   'core_script() { mkdir -p "${image_dir}/.ssh"; echo key > "${image_dir}/.ssh/iotbox_ca"; '
+                   f'return {status}; }}; {"trap cleanup EXIT; " if cleaned_up_at_exit else ""}run_core_script')
+        return _bash(program, str(BUILD_SCRIPT), directory.name), Path(directory.name)
+
+    def test_private_key_is_not_left_in_the_working_directory_when_the_image_script_of_core_fails(self):
+        done, image = self.run_build_step(7, cleaned_up_at_exit=True)
+
+        self.assertEqual(done.returncode, 7, done.stderr)
+        self.assertFalse((image / '.ssh').exists())
+
+    def test_private_key_is_removed_as_soon_as_the_image_script_of_core_ends(self):
+        done, image = self.run_build_step(0, cleaned_up_at_exit=False)
+
+        self.assertNotEqual(done.returncode, 0)
+        self.assertFalse((image / '.ssh').exists())
 
 
 class TestImageHoldsNoSshHostKey(unittest.TestCase):
@@ -823,6 +1362,110 @@ class TestCandidateStep(unittest.TestCase):
         self.assertNotEqual(self.step(self.newer, 'main').returncode, 0)
 
 
+class TestCandidateHeld(unittest.TestCase):
+    """The commits of a candidate whose workflow files the token of a workflow job may not write a branch at: GitHub
+    refuses a branch or a tag at a commit that changes a file of .github/workflows when no branch holds it."""
+
+    WORKFLOW = '.github/workflows/box-image.yml'
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        scratch = Path(directory.name)
+        self.remote = scratch / 'remote.git'
+        subprocess.run(['git', 'init', '--quiet', '--bare', '--initial-branch=main', str(self.remote)], check=True,
+                       timeout=60)
+        self.work = scratch / 'work'
+        subprocess.run(['git', 'clone', '--quiet', str(self.remote), str(self.work)], check=True, capture_output=True,
+                       timeout=60)
+        self.write(self.WORKFLOW, 'name: one\n')
+        self.write('README.md', 'one\n')
+        self.base = self.commit('base')
+        self.git('push', '--quiet', 'origin', 'main')
+        self.git('checkout', '--quiet', '-b', 'work')
+
+    def git(self, *arguments):
+        return subprocess.run(['git', '-c', 'user.name=Box Test', '-c', 'user.email=box@example.invalid', '-C',
+                               str(self.work), *arguments], capture_output=True, text=True, check=True,
+                              timeout=60).stdout.strip()
+
+    def write(self, name, text):
+        path = self.work / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def commit(self, text):
+        self.git('add', '--all')
+        self.git('commit', '--quiet', '--message', text)
+        return self.git('rev-parse', 'HEAD')
+
+    def held(self, tagged):
+        return subprocess.run(['bash', str(RELEASE_CHECK), 'candidate-held', tagged, '--repository', str(self.work)],
+                              capture_output=True, text=True, check=False, timeout=60)
+
+    def test_commit_that_changes_a_workflow_file_and_no_branch_holds_is_refused_and_named(self):
+        self.write(self.WORKFLOW, 'name: two\n')
+        changed = self.commit('workflow')
+
+        done = self.held(changed)
+
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertEqual(done.stdout.split(), [changed, self.WORKFLOW])
+
+    def test_same_commit_is_accepted_once_a_branch_of_the_repository_holds_it(self):
+        self.write(self.WORKFLOW, 'name: two\n')
+        changed = self.commit('workflow')
+        self.git('push', '--quiet', 'origin', 'work')
+
+        done = self.held(changed)
+
+        self.assertEqual((done.returncode, done.stdout), (0, ''), done.stderr)
+
+    def test_commit_that_changes_no_workflow_file_is_accepted_whether_or_not_a_branch_holds_it(self):
+        self.write('README.md', 'two\n')
+        changed = self.commit('readme')
+
+        done = self.held(changed)
+
+        self.assertEqual((done.returncode, done.stdout), (0, ''), done.stderr)
+
+    def test_workflow_change_in_an_older_commit_no_branch_holds_is_found_under_a_newer_one_that_changes_none(self):
+        self.write(self.WORKFLOW, 'name: two\n')
+        older = self.commit('workflow')
+        self.write('README.md', 'two\n')
+        newer = self.commit('readme')
+
+        done = self.held(newer)
+
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertEqual(done.stdout.split(), [older, self.WORKFLOW])
+
+    def test_workflow_change_a_branch_holds_is_not_asked_again_under_a_newer_commit(self):
+        self.write(self.WORKFLOW, 'name: two\n')
+        self.commit('workflow')
+        self.git('push', '--quiet', 'origin', 'work')
+        self.write('README.md', 'two\n')
+        newer = self.commit('readme')
+
+        done = self.held(newer)
+
+        self.assertEqual((done.returncode, done.stdout), (0, ''), done.stderr)
+
+    def test_commit_that_is_not_a_full_commit_id_is_an_error(self):
+        self.assertNotEqual(self.held('work').returncode, 0)
+
+    def test_release_workflow_asks_it_of_a_candidate_before_any_image_is_built(self):
+        lines = IMAGE_WORKFLOW.read_text().splitlines()
+        gate = lines.index('  gate:')
+        checks = lines.index('  checks:')
+        asked = [number for number, line in enumerate(lines) if 'check_release.sh candidate-held' in line]
+
+        self.assertEqual(len(asked), 1)
+        self.assertTrue(gate < asked[0] < checks)
+        step = next(number for number in range(asked[0], gate, -1) if lines[number].startswith('      - name:'))
+        self.assertIn("if: steps.facts.outputs.mode == 'candidate'", [line.strip() for line in lines[step:asked[0]]])
+
+
 GH_STUB = """#!/usr/bin/env python3
 import os
 import subprocess
@@ -858,7 +1501,7 @@ class TestCandidateBranchStepOfTheWorkflow(unittest.TestCase):
     a stand-in for the GitHub client."""
 
     STEP = 'The branch the candidate boxes follow'
-    CHANNEL = 'refs/heads/box-candidate/18.0'
+    CHANNEL = 'refs/heads/box-candidate/19.0'
     REPOSITORY = 'example/iot-hw'
 
     def workflow_lines(self):
@@ -867,8 +1510,11 @@ class TestCandidateBranchStepOfTheWorkflow(unittest.TestCase):
     def step_bounds(self):
         lines = self.workflow_lines()
         start = lines.index(f'      - name: {self.STEP}')
-        end = next((number for number in range(start + 1, len(lines)) if lines[number].startswith('      - ')
-                    or lines[number].startswith('  ') and not lines[number].startswith('   ')), len(lines))
+
+        def ends_the_step(line):
+            return line.startswith('      - ') or (line.startswith('  ') and not line.startswith('   '))
+
+        end = next((number for number in range(start + 1, len(lines)) if ends_the_step(lines[number])), len(lines))
         return start, end
 
     def step_script(self):
@@ -1029,20 +1675,20 @@ class TestBuildOnlyPackageConfiguration(unittest.TestCase):
         return _bash(f'source "$1"; root="$2"; {function}', str(BUILD_SCRIPT), str(root))
 
     def test_files_of_the_build_only_configuration_are_put_where_the_image_script_of_core_copies_them_from(self):
-        posbox = self.scratch / 'posbox'
-        (posbox / 'overwrite_before_init').mkdir(parents=True)
+        image = self.scratch / 'image'
+        (image / 'overwrite_before_init').mkdir(parents=True)
 
-        done = _bash('source "$1"; posbox_dir="$2"; place_build_only_apt_configuration', str(BUILD_SCRIPT), str(posbox))
+        done = _bash('source "$1"; image_dir="$2"; place_build_only_apt_configuration', str(BUILD_SCRIPT), str(image))
 
         self.assertEqual(done.returncode, 0, done.stderr)
         kept = {path.relative_to(BUILD_APT) for path in BUILD_APT.rglob('*') if path.is_file()}
         self.assertIn(BUILD_APT_SETTINGS.relative_to(BUILD_APT), kept)
         self.assertIn(BUILD_APT_SOURCES.relative_to(BUILD_APT), kept)
         for relative in kept:
-            placed = posbox / 'overwrite_before_init' / relative
+            placed = image / 'overwrite_before_init' / relative
             self.assertEqual(placed.read_bytes(), (BUILD_APT / relative).read_bytes(), relative)
             self.assertEqual(stat.S_IMODE(placed.stat().st_mode), stat.S_IMODE((BUILD_APT / relative).stat().st_mode))
-        self.assertTrue(os.access(posbox / 'overwrite_before_init' / BUILD_APT_GET.relative_to(BUILD_APT), os.X_OK))
+        self.assertTrue(os.access(image / 'overwrite_before_init' / BUILD_APT_GET.relative_to(BUILD_APT), os.X_OK))
 
     def test_build_only_configuration_and_the_index_files_of_its_sources_leave_the_image_and_nothing_else_does(self):
         root = self.image_root()
@@ -1092,12 +1738,12 @@ class TestBuildOnlyPackageConfiguration(unittest.TestCase):
         self.assertIn('/var/cache/apt/srcpkgcache.bin', done.stderr)
 
     def test_image_script_of_core_finds_the_apt_get_of_the_build_first_and_keeps_the_tools_of_the_host(self):
-        posbox = self.scratch / 'posbox'
-        posbox.mkdir()
-        (posbox / 'posbox_create_image.sh').write_text('echo "$PATH"\n')
+        image = self.scratch / 'image'
+        image.mkdir()
+        (image / 'build_image.sh').write_text('echo "$PATH"\n')
 
-        done = _bash('PATH=/opt/host-tools:/usr/bin:/bin; source "$1"; posbox_dir="$2"; series=18.0; core_script',
-                     str(BUILD_SCRIPT), str(posbox))
+        done = _bash('PATH=/opt/host-tools:/usr/bin:/bin; source "$1"; image_dir="$2"; series=19.0; core_script',
+                     str(BUILD_SCRIPT), str(image))
 
         directories = done.stdout.strip().split(':')
         self.assertLess(directories.index(f'/{BUILD_APT_GET.parent.relative_to(BUILD_APT).as_posix()}'),

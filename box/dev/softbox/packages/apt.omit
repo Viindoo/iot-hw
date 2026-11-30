@@ -1,19 +1,14 @@
 # Packages of the box image that the software box leaves out.
 # One package per line; the text after the name says why.
 
-chromium-browser            not packaged under this name for Debian on x86; screens are not simulated
+chromium-browser            not packaged for Debian on x86 under this name; screens are not simulated
 python3-libcamera           not packaged for Debian on x86; cameras are not simulated
-firefox-esr                 screens are not simulated
-lightdm                     screens are not simulated
-openbox                     screens are not simulated
-unclutter                   screens are not simulated
-x11-utils                   screens are not simulated
+labwc                       not packaged for Debian bookworm; screens are not simulated
+wlr-randr                   screens are not simulated
+wtype                       screens are not simulated
+swaybg                      screens are not simulated
+seatd                       screens are not simulated
 xdotool                     screens are not simulated
-xinput                      screens are not simulated
-xserver-xorg-input-evdev    screens are not simulated
-xserver-xorg-video-dummy    screens are not simulated
-xserver-xorg-video-fbdev    screens are not simulated
-dbus-x11                    screens are not simulated
 fswebcam                    cameras are not simulated
 hostapd                     Wi-Fi and the access point are not simulated
 dnsmasq                     Wi-Fi and the access point are not simulated
@@ -24,3 +19,8 @@ kpartx                      tool of the image build and of the card upgrade
 localepurge                 tool of the image build
 screen                      operator tool
 vim                         operator tool
+python3-aioice              needed by aiortc only, which the software box does not install: WebRTC is not simulated
+python3-pyee                needed by aiortc only, which the software box does not install: WebRTC is not simulated
+python3-pylibsrtp           needed by aiortc only, which the software box does not install: WebRTC is not simulated
+python3-crc32c              needed by aiortc only, which the software box does not install: WebRTC is not simulated
+python3-pykcs11             used by the handler file of one country, which the software box does not load

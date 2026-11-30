@@ -7,7 +7,7 @@ Second, a text of the box page takes the same {placeholders} in English and in
 Vietnamese, so that a translation never shows a hole or a stray "{name}". Third, no text
 names the vendor of core: the vendor name in any case and in any phrase (a kind of server
 included, as the box is a Viindoo product and names Viindoo servers only), its paid edition,
-its web site and a series number such as 18.0 are all findings. A pattern cannot judge meaning,
+its web site and a series number such as 19.0 are all findings. A pattern cannot judge meaning,
 so a text that merely contains one of these words, such as "an enterprise network", is a
 finding too and is reworded.
 
@@ -21,12 +21,12 @@ import sys
 from pathlib import Path
 
 REPOSITORY = Path(__file__).resolve().parents[2]
-I18N_DIRECTORY = Path('viin_hw_homepage', 'static', 'src', 'app', 'i18n')
+I18N_DIRECTORY = Path('viin_hw_drivers', 'static', 'src', 'app', 'i18n')
 HTML_TEXTS = [
-    Path('viin_hw_homepage', 'views', 'index.html'),
-    Path('viin_hw_homepage', 'views', 'logs.html'),
+    Path('viin_hw_drivers', 'views', 'index.html'),
+    Path('viin_hw_drivers', 'views', 'logs.html'),
     Path('box', 'system', 'usr', 'share', 'viindoo-iot', 'box-down.html'),
-    Path('viin_hw_drivers', 'views', 'pos_display.html'),
+    Path('viin_hw_drivers', 'views', 'status.html'),
 ]
 PLACEHOLDER = re.compile(r'\{[A-Za-z_][A-Za-z0-9_]*\}')
 VENDOR_WORD = re.compile(r'odoo\.com|odoo|enterprise|(?<![\d.])\d{2}\.0(?!\d)', re.IGNORECASE)
@@ -70,6 +70,9 @@ def vendor_words(text):
 def main(argv):
     root = Path(argv[1]) if len(argv) > 1 else REPOSITORY
     files = sorted(Path(root, I18N_DIRECTORY).glob('*.json'))
+    if not {'en.json', 'vi.json'} <= {file.name for file in files}:
+        print(f'{I18N_DIRECTORY.as_posix()} holds no en.json and vi.json: nothing to compare', file=sys.stderr)
+        return 1
     texts = {file.name: json.loads(file.read_text(encoding='utf-8')) for file in files}
     missing = missing_keys(texts)
     for line in missing:

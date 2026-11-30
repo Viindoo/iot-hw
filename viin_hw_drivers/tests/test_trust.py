@@ -10,10 +10,13 @@ import tempfile
 import threading
 import time
 import types
+import unittest
+import warnings
 from pathlib import Path
 from unittest import mock
 
 import certifi
+import requests
 import urllib3
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import (
@@ -23,7 +26,7 @@ from cryptography.x509.oid import NameOID
 import common
 import services_common as box
 
-CERTIFICATE = '/viin_hw_homepage/certificate'
+CERTIFICATE = '/viin_hw/certificate'
 CUSTOMER_HOST = 'box.customer.example'
 CREDENTIAL = 'suite-credential-5T8WQ2ZN'
 DAY = datetime.timedelta(days=1)
@@ -67,7 +70,7 @@ def public_key(certificate):
 
 
 def name_of_this_box():
-    return f'Viindoo IoT Box {common.board_serial()}'
+    return f'Viindoo IoT Box {common.box_identifier()}'
 
 
 def certificate_of_this_box_ending_in(days):
@@ -112,10 +115,10 @@ def accepted(authorities, server):
 
 
 def file_of_core_that_calls_a_server():
-    """Stands for a driver file of core: a module that names urllib3 and calls a server through it, unverified."""
+    """Stands for a driver file the server gives the box: a module that calls a server with `requests`."""
     file = types.ModuleType('box_suite_driver_file')
-    file.urllib3 = urllib3
-    file.send = lambda url: file.urllib3.PoolManager(cert_reqs='CERT_NONE').request('POST', url, retries=False)
+    file.requests = requests
+    file.send = lambda url, **options: file.requests.post(url, timeout=10, **options)
     return file
 
 
@@ -137,8 +140,18 @@ def start_a_box_beside_its_server(certificate, key, port, public_authority=''):
     server = common.FakeServer(
         certificate=common.certificate_from(certificate, key), port=port, channel='box-suite-channel')
     common.start()
+    # Core sends no log to a server from a machine that is not a box: the sender is built as it builds it on a box.
+    sender = common.core('server_logger').AsyncHTTPHandler(server.url, True)
+    logging.getLogger().addHandler(sender)
+    log_of_suite = logging.getLogger('box_suite')
+    level_before = log_of_suite.level
+    log_of_suite.setLevel(logging.INFO)
+    log_of_suite.info('A line for the log of the box')
+    log_of_suite.setLevel(level_before)
     with contextlib.suppress(AssertionError):
         common.wait_until(lambda: set(ROADS) <= set(server.calls), 'the box to call its server')
+    logging.getLogger().removeHandler(sender)
+    sender.close()
     return {'calls': server.calls, 'credentials': sorted(common.reported_credentials(server))}
 
 
@@ -153,8 +166,16 @@ def start_a_box_whose_memory_takes_no_new_file():
     """
     storage = Path(tempfile.mkdtemp(prefix='box-suite-'))
     storage.chmod(0o500)
-    tempfile.tempdir = str(storage)
-    report = common.start_report(probes=[common.PING])
+    configuration_file = common.configuration_file
+
+    def configuration_then_a_memory_that_takes_nothing(*arguments, **options):
+        path = configuration_file(*arguments, **options)
+        tempfile.tempdir = str(storage)
+        return path
+
+    # The suite writes the configuration of the box into its own temporary directory, before the box starts.
+    with mock.patch.object(common, 'configuration_file', configuration_then_a_memory_that_takes_nothing):
+        report = common.start_report(probes=[common.PING])
     main = common.core('main')
     return {
         'answers': report['answers'],
@@ -264,12 +285,28 @@ def follow_the_looks_of_a_box_at_its_certificate():
         common.start()
     looked_twice.wait(60)
     installed = common.web_certificate()
+    replaced = common.fingerprint(installed) != seen.get('nearing_its_end')
+    lasts_long = common.layer('trust').valid_until(installed) - common.utc_now() > 819 * DAY
     return {
         'after_the_first_look': seen.get('after_the_first_look'),
         'waited': waits[0] if waits else None,
-        'renewed': (looked_twice.is_set() and common.fingerprint(installed) != seen.get('nearing_its_end')
-                    and installed.not_valid_after - common.utc_now() > 819 * DAY),
+        'renewed': looked_twice.is_set() and replaced and lasts_long,
     }
+
+
+@contextlib.contextmanager
+def started_as_on_a_raspberry_pi():
+    """Make the box service, started in the block, take the machine for a Raspberry Pi, as core does on a box."""
+    with tempfile.NamedTemporaryFile('w', suffix='.model') as model:
+        model.write('Raspberry Pi 4 Model B')
+        model.flush()
+        real_open = open
+
+        def open_(path, *arguments, **options):
+            return real_open(model.name if path == '/proc/device-tree/model' else path, *arguments, **options)
+
+        with mock.patch('platform.release', return_value='6.6.0-rpi-suite'), mock.patch('builtins.open', open_):
+            yield
 
 
 def first_writing_of_the_pair_beside_the_restart_of_the_web_server():
@@ -287,22 +324,37 @@ def first_writing_of_the_pair_beside_the_restart_of_the_web_server():
         def run(command, *arguments, **options):
             words = [str(word) for word in command] if isinstance(command, (list, tuple)) else []
             began = time.monotonic()
+            by_the_keeper = threading.current_thread().name == 'ViinCertificateKeeper'
+            installs_the_pair = words[2:3] in (['install'], ['mv']) and any(
+                Path(word).name.startswith(pair) for word in words)
             try:
                 return original(command, *arguments, **options)
             finally:
                 if words[-3:] == ['service', 'nginx', 'restart']:
                     moments.setdefault('restart', [began, time.monotonic()])
-                elif (threading.current_thread().name == 'ViinCertificateKeeper' and words[2:3] in (['install'], ['mv'])
-                      and any(Path(word).name.startswith(pair) for word in words)):
+                elif by_the_keeper and installs_the_pair:
                     moments.setdefault('writing', began)
 
         return run
 
     subprocess.run, subprocess.check_call = timed(subprocess.run), timed(subprocess.check_call)
-    with common.failing('sudo'):
+    # Core restarts the web server on a box only: the box service here starts as on a Raspberry Pi.
+    with started_as_on_a_raspberry_pi(), common.failing('sudo'):
         common.start()
     common.wait_until(lambda: {'restart', 'writing'} <= set(moments), 'the restart and the first writing', 90)
     return moments
+
+
+class TestOneContextThatTakesAnyCertificate(unittest.TestCase):
+    """The layer has one place that builds the TLS context for reading what a server shows, so that the rule of what
+    it is used for is kept in one place."""
+
+    def test_no_file_of_the_layer_but_trust_builds_a_context_that_takes_any_certificate(self):
+        builders = sorted(
+            str(path.relative_to(common.LAYER_MODULE)) for path in common.LAYER_MODULE.rglob('*.py')
+            if 'tests' not in path.relative_to(common.LAYER_MODULE).parts and 'ssl.CERT_NONE' in path.read_text())
+
+        self.assertEqual(builders, ['trust.py'])
 
 
 class TestCertificateOfANewBox(common.BoxStateCase):
@@ -324,7 +376,12 @@ class TestCertificateOfANewBox(common.BoxStateCase):
             shipped = common.make_certificate(common.SHIPPED_COMMON_NAME)
             common.install_web_certificate(shipped)
             common.in_new_process(common.start_report)
-            made, served = common.web_certificate(), common.served_certificate()
+            made = common.web_certificate()
+            # A reload is graceful: a worker that has not heard that it is to stop may answer a moment longer.
+            with contextlib.suppress(AssertionError):
+                common.wait_until(
+                    lambda: common.served_certificate() == common.fingerprint(made), 'the web server to serve it', 5)
+            served = common.served_certificate()
             common.in_new_process(common.start_report)
             cls._two_starts = {
                 'shipped': shipped.certificate, 'made': made, 'served': served, 'kept': common.web_certificate()}
@@ -345,7 +402,7 @@ class TestCertificateOfANewBox(common.BoxStateCase):
         self.assertLessEqual({host, f'{host}.local'}, set(host_names(self.two_starts()['made'])))
 
     def test_certificate_of_the_box_lasts_820_days(self):
-        lifetime = self.two_starts()['made'].not_valid_after - common.utc_now()
+        lifetime = common.layer('trust').valid_until(self.two_starts()['made']) - common.utc_now()
 
         self.assertLess(819 * DAY, lifetime)
         self.assertLessEqual(lifetime, 820 * DAY)
@@ -354,6 +411,36 @@ class TestCertificateOfANewBox(common.BoxStateCase):
         box = self.two_starts()
 
         self.assertEqual(common.fingerprint(box['kept']), common.fingerprint(box['made']))
+
+
+class TestValidityDatesOfACertificate(common.BoxCase):
+    """The layer reads the dates of a certificate without the properties the library deprecated, and with them where
+    the library has no other."""
+
+    FROM = datetime.datetime(2026, 1, 2, 3, 4, 5)
+    UNTIL = datetime.datetime(2027, 6, 7, 8, 9, 10)
+
+    def certificate(self):
+        return common.make_certificate('box-suite-validity', valid_from=self.FROM, valid_until=self.UNTIL).certificate
+
+    def test_dates_are_read_as_naive_utc_times_without_a_warning_of_the_library(self):
+        trust = common.layer('trust')
+        certificate = self.certificate()
+
+        with warnings.catch_warnings(record=True) as raised:
+            warnings.simplefilter('always')
+            found = (trust.valid_from(certificate), trust.valid_until(certificate))
+            expiry = trust.describe(certificate)['expiry']
+
+        self.assertEqual(found, (self.FROM, self.UNTIL))
+        self.assertEqual(expiry, self.UNTIL.isoformat() + 'Z')
+        self.assertEqual([str(warning.message) for warning in raised], [])
+
+    def test_dates_are_read_from_a_library_that_has_only_the_naive_properties(self):
+        trust = common.layer('trust')
+        old_library = types.SimpleNamespace(not_valid_before=self.FROM, not_valid_after=self.UNTIL)
+
+        self.assertEqual((trust.valid_from(old_library), trust.valid_until(old_library)), (self.FROM, self.UNTIL))
 
 
 class TestRenewal(common.BoxCase):
@@ -369,7 +456,7 @@ class TestRenewal(common.BoxCase):
 
         renewed = common.web_certificate()
         self.assertNotEqual(common.fingerprint(renewed), ending.fingerprint)
-        self.assertLess(819 * DAY, renewed.not_valid_after - common.utc_now())
+        self.assertLess(819 * DAY, common.layer('trust').valid_until(renewed) - common.utc_now())
         common.wait_until(
             lambda: common.served_certificate() == common.fingerprint(renewed),
             'the web server to present the renewed certificate')
@@ -1072,7 +1159,9 @@ class ServerThatSendsItsCallersElsewhere(common.FakeServer):
 class TestCredentialGoesToVerifiedServersOnly(TrustCase):
 
     def send_print_result(self):
-        common.core('websocket_client').send_to_controller('printer', {'print_id': 'suite-print', 'status': 'success'})
+        # Core tells its server from a box that has an address.
+        with mock.patch.object(common.core('tools.helpers'), 'get_ip', return_value='192.0.2.10'):
+            common.core('websocket_client').send_to_controller({'print_id': 'suite-print', 'status': 'success'})
 
     def test_report_with_the_credential_is_not_sent_to_a_server_nobody_trusted(self):
         server = self.server_nobody_trusted()
@@ -1137,7 +1226,7 @@ class TestCredentialGoesToVerifiedServersOnly(TrustCase):
 
         self.send_print_result()
 
-        self.assertIn('/iot/printer/status', [request['path'] for request in server.requests])
+        self.assertIn('/iot/box/send_websocket', [request['path'] for request in server.requests])
 
 
 class TestAuthoritiesOfTheRestOfTheBox(TrustCase):
@@ -1239,34 +1328,45 @@ class TestCallsToAServerThatDoesNotAnswer(common.BoxCase):
         self.assertIn('POST /iot/reading', server.calls)
 
 
-class TestFileOfCoreLoadedAfterTheStart(TrustCase):
+class TestFileCalledByTheBoxAfterTheStart(TrustCase):
+    """A file the box loads after its start - a driver file the server gives it - calls through `requests`, whose
+    sessions the layer verifies as it verifies those of core."""
 
-    def test_file_asked_to_verify_does_not_call_a_server_nobody_trusted(self):
+    def test_file_does_not_call_a_server_nobody_trusted(self):
         server = self.server_nobody_trusted()
         file = file_of_core_that_calls_a_server()
 
-        verifies = common.layer('seams.trust').verify_server_calls(file)
-
-        self.assertIs(verifies, True)
-        with self.assertRaises(urllib3.exceptions.HTTPError):
+        with self.assertRaises(requests.exceptions.RequestException):
             file.send(f'{server.url}/iot/keyboard_layouts')
+
         self.assertEqual(server.requests, [])
 
-    def test_file_asked_twice_to_verify_reaches_a_server_the_installer_trusted(self):
+    def test_file_reaches_a_server_the_installer_trusted(self):
         server = self.server_the_installer_trusted()
         file = file_of_core_that_calls_a_server()
-        verify = common.layer('seams.trust').verify_server_calls
 
-        verified = [verify(file), verify(file)]
         file.send(f'{server.url}/iot/keyboard_layouts')
 
-        self.assertEqual(verified, [True, True])
         self.assertIn('POST /iot/keyboard_layouts', server.calls)
 
-    def test_file_that_does_not_call_through_urllib3_is_told_apart(self):
-        file = types.ModuleType('box_suite_other_file')
+    def test_file_that_asks_for_no_verification_gets_it_all_the_same(self):
+        server = self.server_nobody_trusted()
+        file = file_of_core_that_calls_a_server()
 
-        self.assertIs(common.layer('seams.trust').verify_server_calls(file), False)
+        with self.assertRaises(requests.exceptions.RequestException):
+            file.send(f'{server.url}/iot/keyboard_layouts', verify=False)
+
+        self.assertEqual(server.requests, [])
+
+    def test_trusted_certificate_vouches_for_no_other_host_when_a_file_calls_it(self):
+        self.server_the_installer_trusted()
+        other_server = self.other_host_the_trusted_certificate_vouches_for()
+        file = file_of_core_that_calls_a_server()
+
+        with self.assertRaises(requests.exceptions.RequestException):
+            file.send(f'{other_server.url}/iot/keyboard_layouts')
+
+        self.assertEqual(other_server.requests, [])
 
 
 class TestCertificatesAFileOfTheLayerTrusts(TrustCase):
@@ -1407,15 +1507,15 @@ class TestStartOfABoxWhoseMemoryTakesNoNewFile(common.BoxCase):
         self.assertEqual(self.box()['calls'], ['POST /iot/pair'])
 
 
-class TestDriverDownloadThatTakesItsAuthoritiesElsewhere(common.MovedSeamCase):
+class TestLiveChannelThatDoesNotConnectThroughRunForever(common.MovedSeamCase):
     number = 10
-    core_changes = {'ca_certs=certifi.where()': 'ca_certs=requests.certs.where()'}
+    core_changes = {'self.ws.run_forever(': 'self.ws.run_forever_of_the_library('}
     other_seams = (1, 2, 3, 12, 13)
 
 
-class TestFunctionThatSendsPrintResultsRenamed(common.MovedSeamCase):
+class TestLibraryThatSendsRequestsWithAnotherSignature(common.MovedSeamCase):
     number = 12
-    core_changes = {'send_to_controller': 'report_to_controller'}
+    changed_signatures = ('requests.Session.send',)
     other_seams = (1, 2, 3, 10, 13)
 
     def test_report_with_the_credential_still_goes_to_verified_servers_only(self):

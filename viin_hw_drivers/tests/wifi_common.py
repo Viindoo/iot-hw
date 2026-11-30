@@ -2,7 +2,7 @@
 
 The software box has no radio and no NetworkManager. `network_manager` puts, first on the path
 of the box process, programs that answer as those of a box do for the Wi-Fi: `nmcli`, `ip`,
-`hostname`, `rfkill`, and `sudo` for each of these and for the access point script of core.
+`hostname`, `systemctl`, and `sudo` for each of these.
 `sudo` runs every other command for real, so that what the box copies to its card lands there,
 owned by root. The stand-in lists each call it answers, keeps the profiles it made as files,
 and joins a network only with the very name and password a network around it has.
@@ -20,9 +20,10 @@ or - with `nmcli_timeout` - prints only that its wait expired, while the supplic
 the refusal in the journal (`journal`).
 
 For `viin-box-wifi`, which runs as root, it answers `iw` as iw 5.19 does (who is connected to the
-access point, the access points a scan hears) and core's access point script as that script does: the
-access point starts when the box has no address. `WatchOfTheBox` drives `viin-box-wifi watch` look by
-look, at the times a test gives.
+access point, the access points a scan hears) and the commands that start and stop the access point: the
+address of the access point on the radio, then `systemctl start hostapd` and `systemctl start dnsmasq`,
+asked with or without `sudo`, as the box service and `viin-box-wifi` ask them. `WatchOfTheBox` drives
+`viin-box-wifi watch` look by look, at the times a test gives.
 
 nmcli writes in the character set of its locale, `?` for each character that set lacks;
 `with_settings_naming_a_locale_the_box_lacks` gives the box settings that name a locale the system
@@ -49,13 +50,14 @@ from unittest import mock
 import common
 import services_common as box
 
-# The address of the access point of the box on its radio, as core's access point script gives it.
+# The address of the access point of the box on its radio, as core gives it.
 ACCESS_POINT_ADDRESS = '10.11.12.1/24'
 RADIO = 'wlan0'
+HOSTAPD_CONFIGURATION = '/etc/hostapd/hostapd.conf'
 # What the supplicant of the radio logs when the access point refused the key.
 REFUSED_KEY_LINE = 'wlan0: WPA: 4-way Handshake failed - pre-shared key may be incorrect'
 # The programs the stand-in answers for, and those it runs for real when it does not.
-PROGRAMS = ('sudo', 'nmcli', 'ip', 'hostname', 'rfkill', 'iw', 'service', 'wireless_ap.sh', 'journalctl')
+PROGRAMS = ('sudo', 'nmcli', 'ip', 'hostname', 'iw', 'service', 'systemctl', 'journalctl')
 REAL_PROGRAMS = ('sudo', 'ip', 'hostname', 'service')
 # The program of the box that joins the network it keeps as it starts and, given `watch`, brings the box back to it.
 WIFI_PROGRAM = box.SYSTEM_FILES / 'usr' / 'local' / 'sbin' / 'viin-box-wifi'
@@ -521,15 +523,18 @@ def record_restart(what):
         restarts.write(json.dumps([what, held]) + '\n')
 
 
-def access_point_script():
-    """Core's script: the access point starts when the box has no address; it restarts the box service either way."""
-    record_restart('access point script')
-    if not addresses():
-        # The profiles NetworkManager may join by itself, and so take the radio from the access point.
-        taking = [profile['id'] for _path, profile in profiles() if profile.get('autoconnect')
-                  and not profile.get('blocked')]
-        change(on_access_point=True, access_point_running=True, dnsmasq_running=True,
-               radio_taken_from_the_access_point=[*world()['radio_taken_from_the_access_point'], taking])
+def is_joined_by_itself(profile):
+    """Whether NetworkManager may join `profile` without being asked."""
+    return bool(profile.get('autoconnect')) and not profile.get('blocked')
+
+
+def access_point_started():
+    """hostapd starts, with dnsmasq beside it, on the address the radio holds for the access point."""
+    record_restart('access point')
+    # The profiles NetworkManager may join by itself, and so take the radio from the access point.
+    taking = [profile['id'] for _path, profile in profiles() if is_joined_by_itself(profile)]
+    change(on_access_point=True, access_point_running=True, dnsmasq_running=True,
+           radio_taken_from_the_access_point=[*world()['radio_taken_from_the_access_point'], taking])
     return 0
 
 
@@ -539,16 +544,19 @@ def as_root(arguments):
     program = Path(arguments[0]).name if arguments else ''
     if program == 'nmcli':
         return nmcli(arguments[1:], asked_by_the_page=True)
-    if program == 'service':
-        if arguments[1:] == ['hostapd', 'stop']:
+    if program == 'systemctl' and arguments[1:] == ['start', 'hostapd']:
+        return access_point_started()
+    if program in ('service', 'systemctl'):
+        if arguments[1:] in (['hostapd', 'stop'], ['stop', 'hostapd']):
             access_point_stopped()
+        return 0
+    if program == 'ip' and 'add' in arguments:
+        change(on_access_point=True)
         return 0
     if program == 'ip' and 'del' in arguments:
         if SETUP['access_point'] in arguments:
             change(on_access_point=False)
         return 0
-    if program == SETUP['access_point_script']:
-        return access_point_script()
     if program == 'journalctl':
         return journalctl(arguments[1:])
     if program in world()['failing']:
@@ -575,11 +583,19 @@ def main():
     if program == 'hostname' and arguments == ['-I']:
         print(' '.join(addresses()))
         return 0
-    if program == 'rfkill':
-        return 0
     if program == 'ip' and arguments == ['address', 'del', SETUP['access_point'], 'dev', SETUP['radio']]:
         change(on_access_point=False)
         return 0
+    if program == 'ip' and arguments == ['address', 'add', SETUP['access_point'], 'dev', SETUP['radio']]:
+        change(on_access_point=True)
+        return 0
+    if program == 'systemctl' and arguments == ['start', 'hostapd']:
+        return access_point_started()
+    if program == 'systemctl' and arguments == ['start', 'dnsmasq']:
+        change(dnsmasq_running=True)
+        return 0
+    if program == 'systemctl' and arguments == ['is-active', 'hostapd']:
+        return 0 if world()['access_point_running'] else 3
     if program == 'service' and arguments == ['hostapd', 'stop']:
         access_point_stopped()
         return 0
@@ -593,8 +609,6 @@ def main():
         return iw(arguments)
     if program == 'journalctl':
         return journalctl(arguments)
-    if program == SETUP['access_point_script']:
-        return access_point_script()
     real(program, arguments)
 
 
@@ -615,7 +629,7 @@ class NetworkManager:
             folder.mkdir(parents=True)
         (self.state / 'setup.json').write_text(json.dumps({
             'profiles': str(self.profiles), 'netplan': str(self.netplan), 'radio': RADIO,
-            'access_point': ACCESS_POINT_ADDRESS, 'access_point_script': 'wireless_ap.sh',
+            'access_point': ACCESS_POINT_ADDRESS,
             'netplan_rendered': NETPLAN_RENDERED, 'refused_key_line': REFUSED_KEY_LINE,
             'real': {program: shutil.which(program) for program in REAL_PROGRAMS},
         }))
@@ -677,7 +691,7 @@ class NetworkManager:
         (self.state / 'world.json').write_text(json.dumps(found))
 
     def restarts(self):
-        """Each restart of the box service and run of the access point script the watch asked for.
+        """Each restart of the box service and start of the access point the watch asked for.
 
         :return: a list of (what, whether the watch held its lock)
         """
@@ -743,9 +757,8 @@ class NetworkManager:
                 for number, ssid in enumerate(world['networks'], start=1)]
 
     def access_point_starts(self):
-        """The arguments of each start of the access point script of core, as root."""
-        return [call[3:] if call[:2] == ['sudo', '-n'] else call[1:] for call in self.calls()
-                if Path(call[2 if call[:2] == ['sudo', '-n'] else 0]).name == 'wireless_ap.sh']
+        """The arguments of each start of hostapd, as root: ``['start', 'hostapd']``."""
+        return [call[-2:] for call in self.calls() if call[-3:] == ['systemctl', 'start', 'hostapd']]
 
     def held(self):
         """{profile name: what it holds} of the profiles NetworkManager holds, in /etc."""
@@ -798,12 +811,15 @@ class WatchOfTheBox:
         files.mkdir()
         self.lock, self.leases, self.card_copy = files / 'lock', files / 'leases', files / 'viindoo-wifi.nmconnection'
         self.page_use = files / 'page-use.json'
+        # The configuration of hostapd as the image holds it, which the watch gives the name of the access point.
+        self.hostapd_configuration = files / 'hostapd.conf'
+        self.hostapd_configuration.write_text('interface=wlan0\nssid=IoTBox\nchannel=1\n')
         self.clock = _Clock()
         self.card_copy.write_text('')
         network.change(lock=str(self.lock))
         case.enterContext(mock.patch.multiple(
             self.program, KEPT_FILES=(self.card_copy,), LOCK=self.lock, LEASES=self.leases, PAGE_USE=self.page_use,
-            ACCESS_POINT_SCRIPT=str(network.programs / 'wireless_ap.sh'), time=self.clock))
+            HOSTAPD_CONFIGURATION=self.hostapd_configuration, time=self.clock))
         case.enterContext(mock.patch.dict(os.environ, network.environment()))
         self.watched = self.program.Watch()
         # (time of the look, call) of each call a look made.
@@ -873,6 +889,14 @@ def network_manager(case, answer_delay=0):
     case.enterContext(mock.patch.object(wifi, 'PROFILES', manager.profiles))
     case.enterContext(mock.patch.object(wifi, 'NETPLAN', manager.netplan))
     case.enterContext(mock.patch.object(wifi, 'LAST_JOIN', Path(directory, 'last-join.json')))
+    # Core writes the name of the access point into the configuration of hostapd when it starts it.
+    hostapd = Path(directory, 'hostapd.conf')
+    opened = open
+
+    def redirected(path, *arguments, **options):
+        return opened(hostapd if str(path) == HOSTAPD_CONFIGURATION else path, *arguments, **options)
+
+    case.enterContext(mock.patch.object(common.core('tools.wifi'), 'open', redirected, create=True))
     if answer_delay is not None:
         case.enterContext(mock.patch.object(wifi, 'ANSWER_DELAY', answer_delay))
     # The radio of the stand-in hears at once, or after the empty scans the world says: no join waits long for it.

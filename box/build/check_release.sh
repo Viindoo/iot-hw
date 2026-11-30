@@ -19,6 +19,26 @@
 #       candidate that does not contain the one boxes follow never takes them back).
 #       Both are full commit ids and the repository (default: the one this file is in) holds them. The branch is
 #       only for a candidate: a supported release never reaches this step.
+#   check_release.sh candidate-held TAGGED_COMMIT [--repository DIR]
+#       The job token of the release workflow can give the branch of a candidate (and a tag) to a commit unless the
+#       commit changes a file of .github/workflows and no branch of the repository holds it: GitHub then refuses
+#       the token (403). Prints "<commit> <file>" for each file of .github/workflows that a commit of the candidate
+#       changes while no remote branch (origin) holds that commit, and fails when there is one; prints nothing and
+#       succeeds otherwise. TAGGED_COMMIT is a full commit id and the repository (default: the one this file is
+#       in) holds it and the branches of origin.
+#
+#   check_release.sh image ROOT
+#       The files under ROOT - the root of a mounted image, or of a box laid out as one - keep nothing that a
+#       Viindoo box must not keep: no git command in etc/rc.local (core's runs one that moves the core tree to the
+#       head of the upstream repository at every start, with certificate checks off, which would undo the release
+#       the box follows), no SSH certificate authority (a TrustedUserCAKeys line in etc/ssh/sshd_config or a file
+#       of etc/ssh/sshd_config.d, or etc/ssh/ca.pub), and no web server path to the system logs (/odoo-logs under
+#       etc/nginx), and no handler file of the software box (a Simulated*.py file in a directory the box service
+#       loads handlers from: the iot_handlers directory of a module of core, or of viin_hw_drivers, under home; the
+#       copy of those files that the layer keeps for developers, box/dev/softbox/iot_handlers, is loaded by none): a
+#       box that serves customers has no simulated device. A software box, which leaves the file
+#       var/lib/softbox/laid-out, keeps them by design. A file that is not there keeps nothing. Every finding is
+#       printed; any finding makes it fail.
 #
 # On success it prints one "key=value" line per fact (series, release, candidate, odoo_commit, min_image,
 # and for a tag also mode, layer_commit, channel) and exits 0. On failure it says why on stderr and exits 1.
@@ -119,6 +139,69 @@ check_tag() {
     fi
 }
 
+# What an image must not keep. Each finding names the file and what it holds; the status is 1 when there is one.
+check_image() {
+    local root="${1:-}" found=0 file
+    [ -d "${root}" ] || fail "image needs the directory the image is under"
+    refuse() {
+        echo "check_release.sh: ${1#"${root%/}"/} ${2}" >&2
+        found=1
+    }
+    if [ -f "${root}/etc/rc.local" ] \
+        && grep --extended-regexp --quiet '^[[:space:]]*[^#[:space:]].*(\bgit\b|GIT_SSL_NO_VERIFY)' "${root}/etc/rc.local"; then
+        refuse "${root}/etc/rc.local" "runs git: it would move the core tree away from the release the box follows"
+    fi
+    for file in "${root}/etc/ssh/sshd_config" "${root}/etc/ssh/sshd_config.d/"*.conf; do
+        if [ -f "${file}" ] && grep --ignore-case --quiet '^[[:space:]]*TrustedUserCAKeys' "${file}"; then
+            refuse "${file}" "trusts an SSH certificate authority"
+        fi
+    done
+    if [ -e "${root}/etc/ssh/ca.pub" ]; then
+        refuse "${root}/etc/ssh/ca.pub" "is the key of an SSH certificate authority"
+    fi
+    if [ -d "${root}/etc/nginx" ]; then
+        while read -r file; do
+            refuse "${file}" "serves /odoo-logs, the system logs of the box, to the network"
+        done < <(grep --recursive --files-with-matches --extended-regexp '^[^#]*/odoo-logs' "${root}/etc/nginx" || true)
+    fi
+    if [ -d "${root}/home" ] && [ ! -e "${root}/var/lib/softbox/laid-out" ]; then
+        while read -r file; do
+            refuse "${file}" "is a simulated device of the software box: a box that serves customers has none"
+        done < <(find "${root}/home" \( -path '*/addons/*/iot_handlers/*' -o -path '*/viin_hw_drivers/iot_handlers/*' \) \
+            -name 'Simulated*.py' | sort || true)
+    fi
+    return "${found}"
+}
+
+check_candidate_held() {
+    local tagged="${1:-}" repository="" commit file found=0
+    [ $# -eq 0 ] || shift
+    [ -n "${tagged}" ] || fail "candidate-held needs the commit of the tag"
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --repository) repository="${2:?--repository needs a value}"; shift 2 ;;
+            *) fail "unknown option $1" ;;
+        esac
+    done
+    [[ "${tagged}" =~ ^[0-9a-f]{40}$ ]] || fail "the commit of the tag is not a full commit id"
+    repository="${repository:-$(git rev-parse --show-toplevel)}"
+    git -C "${repository}" rev-parse --verify --quiet "${tagged}^{commit}" > /dev/null \
+        || fail "the repository holds no commit ${tagged}"
+    while read -r commit; do
+        while read -r file; do
+            echo "${commit} ${file}"
+            found=1
+        done < <(git -C "${repository}" diff-tree --no-commit-id --name-only -r --root -m "${commit}" \
+            -- .github/workflows | sort --unique)
+    done < <(git -C "${repository}" rev-list "${tagged}" --not --remotes=origin)
+    if [ "${found}" -ne 0 ]; then
+        echo "check_release.sh: the commits above change a file of .github/workflows and no branch of this repository" \
+            "holds them: GitHub does not let a workflow job write a branch or a tag at such a commit. Push a branch" \
+            "that holds them to this repository (a branch of a fork is not enough), then re-run the failed jobs." >&2
+        return 1
+    fi
+}
+
 check_candidate_step() {
     local tagged="${1:-}" head="" repository="" commit
     [ $# -eq 0 ] || shift
@@ -167,7 +250,15 @@ main() {
             shift
             check_candidate_step "$@"
             ;;
-        *) fail "usage: check_release.sh pointer [FILE] | tag TAG [--series-ref REF] [--repository DIR] | candidate-step TAGGED_COMMIT [BRANCH_HEAD] [--repository DIR]" ;;
+        candidate-held)
+            shift
+            check_candidate_held "$@"
+            ;;
+        image)
+            [ $# -eq 2 ] || fail "image needs the directory the image is under"
+            check_image "$2"
+            ;;
+        *) fail "usage: check_release.sh pointer [FILE] | tag TAG [--series-ref REF] [--repository DIR] | candidate-step TAGGED_COMMIT [BRANCH_HEAD] [--repository DIR] | candidate-held TAGGED_COMMIT [--repository DIR] | image ROOT" ;;
     esac
 }
 

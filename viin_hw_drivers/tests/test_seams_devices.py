@@ -114,9 +114,10 @@ class TestDeviceListing(DevicesCase):
         return [self.listed(name) for name in names]
 
     def test_layer_listing_is_the_one_every_interface_runs(self):
-        update = common.core('interface').Interface.update_iot_devices
+        interface = common.core('interface').Interface
 
-        self.assertTrue(getattr(update, 'viin_tries_again', False))
+        self.assertTrue(getattr(interface.add_device, 'viin_tries_again', False))
+        self.assertTrue(getattr(interface.remove_device, 'viin_tries_again', False))
 
     def test_device_whose_driver_raises_at_creation_does_not_keep_the_other_devices_from_being_listed(self):
         self.stand_in.failing['bad'] = RuntimeError('cannot start')
@@ -249,11 +250,16 @@ class UsbDevice:
 class KeyboardCase(DevicesCase):
     """Core's USB keyboard driver with the display library, the input devices and the layout program replaced."""
 
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        common.load_core_handlers()
+
     def setUp(self):
         super().setUp()
         self.driver_class = next(
             driver for driver in self.main.drivers
-            if driver.__name__ == 'KeyboardUSBDriver' and driver.__module__.endswith('KeyboardUSBDriver_L'))
+            if driver.__name__ == 'KeyboardUSBDriver' and driver.__module__.endswith('keyboard_usb_driver_L'))
         self.xlib = StandInDisplayLibrary()
         namespace = inspect.unwrap(vars(self.driver_class)['__init__']).__globals__
         self.enterContext(mock.patch.dict(namespace, xlib=self.xlib))
@@ -401,7 +407,7 @@ class TestDeviceUnpluggedAndPluggedBack(KeyboardCase):
 class TestDeviceListingSeamMoved(common.MovedSeamCase):
     number = 25
     core_changes = {
-        'def update_iot_devices(self, devices={}):': 'def update_iot_devices(self, devices={}, scan=False):'}
+        'def add_device(self, identifier, device):': 'def add_device(self, identifier, device, scan=False):'}
     other_seams = (1, 2, 3, 23, 24)
 
 

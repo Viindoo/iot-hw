@@ -2,17 +2,20 @@
 # Installs the system files of a Viindoo IoT Box: README.md beside this file says what each is for.
 #
 # Run as root when the box software is installed and after each of its updates. It copies what
-# differs and nothing else, so running it again changes nothing. On a running system it restarts
-# the Wi-Fi watch when its program or unit changed, and starts it otherwise; it starts and stops
-# no other service: the box service restarts the web server each time it starts, and an update
-# restarts the box service.
+# differs and nothing else, so running it again changes nothing. It also takes away what core's
+# image trusts that a Viindoo box does not: the SSH certificate authority. On a running system it
+# restarts the Wi-Fi watch when its program or unit changed, and starts it otherwise, and has the
+# SSH server read its configuration again when that changed; it starts and stops no other service:
+# the box service restarts the web server each time it starts, and an update restarts the box
+# service.
 set -o errexit
 set -o nounset
 set -o pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly here
-# The card of a box is read-only, and /etc lives in memory: the second path leads to the card.
+# /etc and /var of a box live in memory and the card is writable; the second path leads to the card under them. A card
+# found mounted read-only (an image that came from an older release) is opened for the block and closed again.
 readonly CARD="/ /root_bypass_ramdisks"
 readonly CARD_ETC=/root_bypass_ramdisks/etc
 readonly GUARD=usr/local/sbin/viin-box-guard
@@ -20,23 +23,21 @@ readonly FIRST_START=viin-box-first-start.service
 readonly WIFI=viin-box-wifi.service
 readonly WIFI_WATCH=viin-box-wifi-watch.service
 readonly WIFI_PROGRAM=usr/local/sbin/viin-box-wifi
-readonly ACCESS_POINT_NAME=usr/local/sbin/viin-box-access-point-name
 
 # Each file under this directory, as its path on the box, with its permissions.
 readonly FILES="
 etc/avahi/services/viindoo-iot.service 644
 etc/chromium/policies/managed/viindoo-local-network.json 644
-etc/nginx/sites-enabled/default 644
+etc/nginx/conf.d/iot.conf 644
 etc/nginx/viindoo/box.conf 644
 etc/nginx/viindoo/name.conf.template 644
+etc/rc.local 755
 etc/systemd/system/odoo.service.d/viindoo.conf 644
-etc/systemd/system/hostapd.service.d/viindoo.conf 644
 etc/systemd/system/${FIRST_START} 644
 etc/systemd/system/${WIFI} 644
 etc/systemd/system/${WIFI_WATCH} 644
 usr/local/sbin/viin-box-first-start 755
 ${WIFI_PROGRAM} 755
-${ACCESS_POINT_NAME} 755
 ${GUARD} 755
 usr/share/viindoo-iot/box-down.html 644
 "
@@ -45,6 +46,7 @@ closed=""
 changed=0
 installed=0
 watch_changed=0
+ssh_changed=0
 
 say() {
     echo "apply.sh: $*"
@@ -128,6 +130,26 @@ link() {
     fi
 }
 
+# Core's image makes an SSH certificate authority of its own and has the SSH server trust it: whoever holds its key
+# could open a shell on every box of that image. A Viindoo box trusts none, so the line that names it, whichever
+# file of the SSH server holds it, and the public key of the authority go. A box without either is left as it is.
+without_ssh_certificate_authority() {
+    local etc="$1" file
+    for file in "${etc}/ssh/sshd_config" "${etc}/ssh/sshd_config.d/"*.conf; do
+        [ -f "${file}" ] || continue
+        if grep --quiet --ignore-case '^[[:space:]]*TrustedUserCAKeys' "${file}"; then
+            sed --in-place '/^[[:space:]]*TrustedUserCAKeys/Id' "${file}"
+            say "${file} trusts no SSH certificate authority"
+            ssh_changed=1
+        fi
+    done
+    if [ -e "${etc}/ssh/ca.pub" ]; then
+        rm -f -- "${etc}/ssh/ca.pub"
+        say "removed ${etc}/ssh/ca.pub"
+        ssh_changed=1
+    fi
+}
+
 [ "$(id -u)" -eq 0 ] || fail "run this file as root"
 
 # The guard is what undoes a release that does not start: one that cannot run replaces nothing.
@@ -157,6 +179,7 @@ while read -r etc; do
     link "../${FIRST_START}" "${etc}/systemd/system/basic.target.wants/${FIRST_START}"
     link "../${WIFI}" "${etc}/systemd/system/multi-user.target.wants/${WIFI}"
     link "../${WIFI_WATCH}" "${etc}/systemd/system/multi-user.target.wants/${WIFI_WATCH}"
+    without_ssh_certificate_authority "${etc}"
 done < <(etc_places)
 
 if command -v nginx > /dev/null; then
@@ -173,5 +196,8 @@ if [ -d /run/systemd/system ]; then
     else
         systemctl --no-block start "${WIFI_WATCH}" || say "the Wi-Fi watch could not be started"
     fi
+    if [ "${ssh_changed}" -eq 1 ]; then
+        systemctl --no-block try-reload-or-restart ssh.service || say "the SSH server could not read its configuration again"
+    fi
 fi
-[ "${changed}" -eq 1 ] || say "nothing to change"
+[ "${changed}" -eq 1 ] || [ "${ssh_changed}" -eq 1 ] || say "nothing to change"

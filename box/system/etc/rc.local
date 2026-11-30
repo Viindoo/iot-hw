@@ -1,0 +1,25 @@
+#!/bin/sh -e
+#
+# rc.local of a Viindoo IoT Box, run at the end of each multiuser runlevel.
+#
+# It does what the file of the box software of Odoo Community does when the box starts: the radio is
+# switched on, the address is logged, the run directory of the box service exists. It never touches the
+# core tree: the release the box follows decides which commit that tree is on, and only an update of
+# the box moves it.
+
+exec 1>/var/log/rc.local.log 2>&1  # send stdout and stderr from rc.local to a log file
+set -x                             # display commands before execution
+
+# Ensure Wi-Fi radio is enabled
+nmcli radio wifi on
+
+# Print the IP address
+_IP=$(hostname -I) || true
+if [ "$_IP" ]; then
+  printf "My IP address is %s\n" "$_IP"
+fi
+
+mkdir -p /var/run/odoo
+chown odoo:odoo /var/run/odoo
+
+exit 0

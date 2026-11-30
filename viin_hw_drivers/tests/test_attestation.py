@@ -1,6 +1,5 @@
 """The readings the box confirms to its own server before a page gets them, and the start each event names."""
 import itertools
-import json
 import math
 import socket
 import threading
@@ -12,8 +11,8 @@ import common
 import services_common as box
 
 CREDENTIAL = 'suite-credential-readings-7Q4V'
-ACTION = '/hw_drivers/action'
-EVENT = '/hw_drivers/event'
+ACTION = '/iot_drivers/action'
+EVENT = '/iot_drivers/event'
 READING = '/iot/reading'
 SESSION = 'box-suite-readings-session'
 LISTENER = 'box-suite-readings-listener'
@@ -38,7 +37,8 @@ def event_manager():
 def plug_instrument(identifier):
     """Plug a device that reads what its `shows` holds into the box started in this process.
 
-    Its `read_once` action puts `shows` in the data of the device and tells the pages that listen to it.
+    Its `read_once` action puts `shows` in the data of the device; the answer of the action, which core hands to
+    the event manager, tells the pages that listen to it.
 
     :return: the device
     """
@@ -54,7 +54,6 @@ def plug_instrument(identifier):
 
             def _read_once(self, data):
                 self.data = dict(self.shows)
-                event_manager().device_changed(self)
 
         _instrument_classes.append(Instrument)
     instrument = _instrument_classes[0](identifier)
@@ -68,7 +67,7 @@ def events_of(request):
     :rtype: list
     """
     return [event for event in list(event_manager().events)
-            if (event.get('request_data') or {}).get('viin_iot_request') == request]
+            if (event.get('action_args') or {}).get('viin_iot_request') == request]
 
 
 def start_named_by_an_event():
@@ -76,7 +75,7 @@ def start_named_by_an_event():
     common.start()
     plug_instrument(INSTRUMENT)
     common.call_route(
-        ACTION, session_id=SESSION, device_identifier=INSTRUMENT, data=json.dumps({'action': 'read_once'}))
+        ACTION, session_id=SESSION, device_identifier=INSTRUMENT, data={'action': 'read_once'})
     return [event for event in event_manager().events if event['device_identifier'] == INSTRUMENT][-1].get(BOOT_ID)
 
 
@@ -101,7 +100,7 @@ class ServerThatTakesReadings(common.FakeServer):
         request = body['params'].get('request') if isinstance(body, dict) else None
         handed = [session['result'] for session in list(event_manager().sessions.values())]
         self.released_when_received.append(bool(events_of(request)) or any(
-            (event.get('request_data') or {}).get('viin_iot_request') == request for event in handed if event))
+            (event.get('action_args') or {}).get('viin_iot_request') == request for event in handed if event))
         return self.status, common.rpc_result(True)
 
 
@@ -194,7 +193,7 @@ class ReadingsCase(common.BoxCase):
         :return: the answer of the action route, and the seconds the box spent confirming the read
         :rtype: tuple
         """
-        data = json.dumps({'action': 'read_once', **marks})
+        data = {'action': 'read_once', **marks}
         answer = self.call(ACTION, session_id=SESSION, device_identifier=identifier, data=data)
         return answer, self.confirm_seconds[identifier][-1]
 
@@ -234,7 +233,7 @@ class TestConfirmedReading(ReadingsCase):
         body = server.confirmations[0]
         self.assertEqual((body['jsonrpc'], body['method']), ('2.0', 'call'))
         params = body['params']
-        self.assertEqual(set(params), {'token', 'iot_mac', 'device_identifier', 'request', 'value', 'time'})
+        self.assertEqual(set(params), {'token', 'iot_box_identifier', 'device_identifier', 'request', 'value', 'time'})
         self.assertEqual(params['token'], CREDENTIAL)
         self.assertEqual(params['device_identifier'], box.SCALE)
         self.assertEqual(params['request'], self.request_token)
@@ -254,7 +253,7 @@ class TestConfirmedReading(ReadingsCase):
 
         self.assertEqual(server.released_when_received, [False])
         self.assertEqual(waiting['event']['value'], WEIGHT)
-        self.assertEqual(waiting['event']['request_data']['viin_iot_request'], self.request_token)
+        self.assertEqual(waiting['event']['action_args']['viin_iot_request'], self.request_token)
 
     def test_unit_the_driver_gives_is_confirmed_exactly_as_the_driver_wrote_it(self):
         server = self.paired_with(self.server(ServerThatTakesReadings))
@@ -308,6 +307,98 @@ class TestConfirmedReading(ReadingsCase):
 
         self.assertEqual(len(server.confirmations), 1)
         self.assertEqual([body['params']['value'] for body in server.confirmations], self.released())
+
+
+class TestWhatIsConfirmed(ReadingsCase):
+
+    def test_weight_a_scale_of_core_gives_as_result_is_confirmed_as_the_value_of_the_reading(self):
+        server = self.paired_with(self.server(ServerThatTakesReadings))
+        self.instrument.shows = {'result': 1.25, 'value': ''}
+
+        self.marked_read()
+
+        self.assertEqual([body['params']['value'] for body in server.confirmations], [1.25])
+
+    def test_result_comes_before_value_when_a_device_gives_both(self):
+        server = self.paired_with(self.server(ServerThatTakesReadings))
+        self.instrument.shows = {'result': 1.25, 'value': 9.0}
+
+        self.marked_read()
+
+        self.assertEqual([body['params']['value'] for body in server.confirmations], [1.25])
+
+    def test_box_names_itself_in_the_confirmation_by_the_identifier_of_core(self):
+        server = self.paired_with(self.server(ServerThatTakesReadings))
+
+        self.marked_read()
+
+        self.assertEqual(server.confirmations[0]['params']['iot_box_identifier'], common.box_identifier())
+        self.assertNotIn('iot_mac', server.confirmations[0]['params'])
+
+    def test_token_is_found_in_the_answer_of_an_action_and_in_the_data_of_a_read_alike(self):
+        attestation = common.layer('attestation')
+        marks = {'viin_iot_request': 'token-1', 'viin_iot_attest': True}
+
+        self.assertEqual(attestation.requested({'action_args': marks}), 'token-1')
+        self.assertEqual(attestation.requested(marks), 'token-1')
+        self.assertIsNone(attestation.requested({'action_args': {'viin_iot_request': 'token-1'}}))
+        self.assertIsNone(attestation.requested({'action_args': dict(marks, viin_iot_attest='yes')}))
+        self.assertIsNone(attestation.requested({}))
+        self.assertIsNone(attestation.requested('{"viin_iot_attest": true}'))
+
+
+class TestEventsTheServerHears(ReadingsCase):
+    """Of the events of its devices the box tells its server only those that end a command the server gave it."""
+
+    COMMAND = 'box-suite-command-of-the-server'
+    CONFIRMATION = '/iot/box/send_websocket'
+
+    def setUp(self):
+        super().setUp()
+        self.server_of_the_box = self.paired_with(self.server(ServerThatTakesReadings))
+        # core tells its server only from a box that has an address.
+        self.enterContext(mock.patch.object(common.core('tools.helpers'), 'get_ip', return_value='192.0.2.10'))
+
+    def told(self):
+        return [request['body']['params'] for request in self.server_of_the_box.requests
+                if request['path'] == self.CONFIRMATION]
+
+    def act(self, session):
+        return self.call(ACTION, session_id=session, device_identifier=INSTRUMENT, data={'action': 'read_once'})
+
+    def test_event_that_ends_a_command_of_the_server_is_told_with_the_credential_and_the_command(self):
+        common.layer('commands').from_server({'session_id': self.COMMAND, 'action_unique_id': self.COMMAND})
+
+        self.act(self.COMMAND)
+
+        [told] = self.told()
+        self.assertEqual((told['token'], told['print_id'], told['status']), (CREDENTIAL, self.COMMAND, 'success'))
+        self.assertEqual(told['iot_box_identifier'], common.box_identifier())
+
+    def test_event_of_a_page_that_the_server_did_not_send_is_told_to_nobody(self):
+        self.act('box-suite-page-session')
+
+        self.assertEqual(self.told(), [])
+
+    def test_box_without_a_credential_tells_nothing_of_a_command(self):
+        common.store_box_configuration(token='')
+        common.layer('commands').from_server({'session_id': self.COMMAND})
+
+        self.act(self.COMMAND)
+
+        self.assertEqual(self.told(), [])
+
+    def test_event_that_ends_the_job_of_a_command_names_that_command_not_the_last_one_the_device_took(self):
+        commands = common.layer('commands')
+        commands.from_server({'session_id': 'box-suite-first-job'})
+        commands.from_server({'session_id': 'box-suite-second-job'})
+        self.instrument.data['owner'] = 'box-suite-second-job'
+
+        with commands.ending('box-suite-first-job'):
+            common.core('event_manager').event_manager.device_changed(
+                self.instrument, {'session_id': 'box-suite-second-job', 'status': 'success'})
+
+        self.assertEqual([told['print_id'] for told in self.told()], ['box-suite-first-job'])
 
 
 class TestReadsTheServerDidNotAsk(ReadingsCase):
@@ -405,8 +496,8 @@ class TestReadsWhileOthersWaitForTheServer(ReadingsCase):
 
     def read_on(self, identifier, results):
         answer = common.call_route(ACTION, session_id=f'{SESSION}-{identifier}', device_identifier=identifier,
-                                   data=json.dumps({'action': 'read_once', 'viin_iot_request': self.tokens[identifier],
-                                                    'viin_iot_attest': True}))
+                                   data={'action': 'read_once', 'viin_iot_request': self.tokens[identifier],
+                                         'viin_iot_attest': True})
         results[identifier] = (answer, self.confirm_seconds[identifier][-1])
 
     def reads_under_way(self, results):

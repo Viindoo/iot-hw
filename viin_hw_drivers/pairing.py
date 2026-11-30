@@ -87,9 +87,11 @@ def server_address(address):
     address = str(address or '').strip()
     parts = urlsplit(address if '://' in address else f'https://{address}')
     # Reading the port raises ValueError when it is not a number.
-    if (parts.scheme not in ('http', 'https') or not parts.hostname or parts.port == 0
-            or parts.username or parts.password or parts.path not in ('', '/') or parts.query or parts.fragment
-            or any(character.isspace() or not character.isprintable() for character in parts.netloc)):
+    unusable_scheme_or_host = parts.scheme not in ('http', 'https') or not parts.hostname or parts.port == 0
+    carries_more_than_an_address = any((
+        parts.username, parts.password, parts.path not in ('', '/'), parts.query, parts.fragment))
+    has_unprintable = any(character.isspace() or not character.isprintable() for character in parts.netloc)
+    if unusable_scheme_or_host or carries_more_than_an_address or has_unprintable:
         raise ValueError('not a server address')
     return f'{parts.scheme}://{parts.netloc.lower()}'
 
@@ -192,13 +194,13 @@ def _pair(link, server_url, code, trust_fingerprint, authority):
             server, code, trust_fingerprint, _root_authority(authority) if ACCEPTS_AUTHORITY else None)
     except _NotPaired as refusal:
         return refusal.answer, server
-    except Exception:
+    except Exception:  # an unforeseen error answers box_error and quotes nothing it was sent
         _logger.exception('The pairing attempt failed on this box')
         return {'status': 'failed', 'reason': 'box_error'}, server
     try:
         with trust.replacing_certificates(server, [certificate] if certificate else []):
             _store(server, answer['token'])
-    except Exception as error:
+    except Exception as error:  # the message may quote what was being written
         # The message of the error may quote what was being written.
         _logger.error('The box could not store its pairing (%s)', type(error).__name__)
         return {'status': 'failed', 'reason': 'box_error'}, server
@@ -266,11 +268,10 @@ def _identity():
     """The box as core describes it to its server when it registers."""
     manager = core('main').manager
     return {
-        'name': manager.hostname,
-        'identifier': manager.mac_address,
+        'identifier': manager.identifier,
+        'mac': core('tools.helpers').get_mac_address(),
         'ip': manager.domain,
         'version': manager.version,
-        'serial_number': manager.serial_number,
     }
 
 
@@ -350,8 +351,8 @@ def _blame_clock(host, port, certificate):
     """Fail on the clock of the box when the certificate is in its dates by the clock of the server."""
     server_time = trust.unverified_server_time(host, port)
     box_time = trust.utc_now()
-    if (server_time and abs(server_time - box_time) > CLOCK_TOLERANCE
-            and certificate.not_valid_before <= server_time <= certificate.not_valid_after):
+    clocks_differ = bool(server_time) and abs(server_time - box_time) > CLOCK_TOLERANCE
+    if clocks_differ and trust.valid_from(certificate) <= server_time <= trust.valid_until(certificate):
         raise _NotPaired(
             'failed', 'box_clock_wrong', box_time=trust.iso_time(box_time), server_time=trust.iso_time(server_time))
 

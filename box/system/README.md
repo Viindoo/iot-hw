@@ -3,22 +3,26 @@
 The files of this directory go to the path they have here, on the box. `apply.sh` installs
 them: once when the box software is installed, then after each update of that software. It
 must run after the files Odoo Community ships for a box are in place, because the web server
-site replaces the one that comes with them.
+configuration and the start-up script replace the ones that come with them.
 
     sudo box/system/apply.sh
 
 Running it again changes nothing. It copies a file only when it differs, writes files of
-`/etc` to the card as well as to the copy the running system reads, leaves the card read-only
-if it found it so, and fails without installing anything when the roll-back guard of the
+`/etc` to the card as well as to the copy the running system reads (`/etc`, `/var` and `/tmp` live
+in memory; the card itself is writable), leaves the card read-only if it found it so, and fails without installing anything when the roll-back guard of the
 release cannot run. It fails too when the web server refuses the configuration it installed.
-On a running system it restarts the Wi-Fi watch when the program or the unit of the watch
-changed, and starts it otherwise, so that the watch runs the program of the release installed -
-after an update or a roll-back - without waiting for the next start of the box. It starts and
+It also takes out of the system what the image of Odoo Community trusts and a Viindoo box does
+not: the SSH certificate authority (the `TrustedUserCAKeys` line of the SSH server configuration,
+and `/etc/ssh/ca.pub`). On a running system it restarts the Wi-Fi watch when the program or the
+unit of the watch changed, and starts it otherwise, so that the watch runs the program of the
+release installed - after an update or a roll-back - without waiting for the next start of the
+box; it has the SSH server read its configuration again when it changed that. It starts and
 stops no other service.
 
 | File | Role |
 |---|---|
-| `etc/nginx/sites-enabled/default` | The web server site: one block for the address and host name of the box, one per other name the box holds |
+| `etc/nginx/conf.d/iot.conf` | The web server configuration, in the place of the file of the same name of Odoo Community: one block for the address and host name of the box, one per other name the box holds. The redirect of the access point (`conf.d/access_point.conf`) is the one of Odoo Community |
+| `etc/rc.local` | What the box does at the end of its start-up: the radio on, the address logged, the run directory of the box service made. It never touches the core tree |
 | `etc/nginx/viindoo/box.conf` | Every rule of the web server, included by every block |
 | `etc/nginx/viindoo/name.conf.template` | What the block of one more name is made of |
 | `usr/share/viindoo-iot/box-down.html` | The page shown while the box service does not answer |
@@ -27,11 +31,15 @@ stops no other service.
 | `etc/avahi/services/viindoo-iot.service` | Announces the page of the box on the local network |
 | `etc/chromium/policies/managed/viindoo-local-network.json` | Lets the kiosk browser of the box open the customer screen without asking whether the page may reach the local network |
 | `etc/systemd/system/viin-box-first-start.service`, `usr/local/sbin/viin-box-first-start` | Give a new box its own master password and host name |
-| `etc/systemd/system/viin-box-wifi.service`, `usr/local/sbin/viin-box-wifi` | Join the Wi-Fi network the box keeps, or wait for the address of a cable, before the access point of the box is decided on |
+| `etc/systemd/system/viin-box-wifi.service`, `usr/local/sbin/viin-box-wifi` | Join the Wi-Fi network the box keeps, or wait for the address of a cable, and start the access point of the box when the box has no address, before the box service starts |
 | `etc/systemd/system/viin-box-wifi-watch.service` | Bring the box back to the Wi-Fi network it keeps while it runs, from its access point too; stop the access point once the box has an address on another network |
-| `etc/systemd/system/hostapd.service.d/viindoo.conf`, `usr/local/sbin/viin-box-access-point-name` | Name the access point of the box `Viindoo-IoT-` and the hardware address of its Wi-Fi interface |
 
 ## Web server
+
+The configuration takes the place of `conf.d/iot.conf` of Odoo Community, which listens on the same
+ports for everything: two servers on one port could not both be the default. It lists and serves
+no file of `/var/log` (core's configuration lists them at `/odoo-logs`): the box page reads the log
+of the box through the box service.
 
 The box answers with TLS 1.2 and 1.3. By its address or its host name it presents the
 certificate of the box, the pair `nginx-cert.crt` and `nginx-cert.key`; that block never
@@ -114,11 +122,10 @@ under `/root_bypass_ramdisks/etc/NetworkManager/system-connections/viindoo-wifi.
 the profiles of NetworkManager). A network is kept only once the box has joined it. "Forget the
 saved network" removes the copy; a join asked before it keeps nothing, even when it ends later.
 
-At each start `viin-box-wifi` brings that network up before `rc.local` runs core's
-`wireless_ap.sh`, which starts the access point of the box only when the box has no address: the
-access point starts when no network kept can be joined, never because the box looked too early.
-A box that NetworkManager has joined to the network kept already is left on it. On a box that
-keeps no network, core's script waits for no address at all; there the program waits, up to thirty
+At each start `viin-box-wifi` brings that network up before the box service starts, and starts the
+access point of the box when the box has no address: the access point starts when no network kept
+can be joined, never because the box looked too early. A box that NetworkManager has joined to the
+network kept already is left on it. On a box that keeps no network, the program waits, up to thirty
 seconds, for the router to give the cable plugged in its address, so that the open access point
 does not start beside the cable. A box without a cable is not held back. The program never holds
 the start of the box back for more than about a minute, and never fails it.
@@ -143,7 +150,7 @@ network it keeps, by itself:
   anyway, at most every fifteen minutes.
 - A box that gets an address on another network while its access point serves - a cable plugged
   in, or a router slower than the start of the box - stops the access point once nobody sets the
-  box up through it, as core's script decides at each start: a box with an address has no access
+  box up through it, as the box decides at each start: a box with an address has no access
   point. This holds on a box that keeps no network too; such a box neither listens for nor joins a
   network from its access point.
 - It never takes the radio from a person setting the box up through the access point: it neither
@@ -176,32 +183,36 @@ it is in to end.
 
 The access point of a box announces `Viindoo-IoT-` followed by the hardware address of its Wi-Fi interface,
 without colons (`Viindoo-IoT-b827eb1a2b3c`): each box has a name of its own, of 24 characters, and a box that
-gives no such address announces `Viindoo-IoT`. hostapd runs `viin-box-access-point-name` before each start,
-whoever starts it: core's `wireless_ap.sh` as the box starts and after a join that failed, or the Wi-Fi watch.
-It writes the name in `/etc/hostapd/hostapd.conf` (the file `DAEMON_CONF` names), the file core's status ticket
-and the box page read the name from; core gives the access point the name `IoTBox-` and the address only when
-that file names exactly `IoTBox`, so the name written here is the one announced. A box updated in place
-announces it from the next start of its access point. The host name of the box is not changed.
+gives no such address announces `Viindoo-IoT`. The name is the one the box service gives
+(`viin_hw_drivers`, which takes the place of the name core gives) and is written in `/etc/hostapd/hostapd.conf`
+as the access point starts, by core when the box service starts it and by `viin-box-wifi` when the program
+starts it: the same name whoever starts it. A box updated in place announces it from the next start of its
+access point. The host name of the box is not changed.
 
 ## The box user
 
-On a box the user `pi` is root, as on the box of Odoo Community: the base system lets it run every
-command through `sudo` without a password (`/etc/sudoers.d/010_pi-nopasswd`), and core relies on
-that for `chpasswd`, `iwlist`, `service` and for the `mkdir`, `chown` and `timedatectl` its service
-unit runs. The layer adds no sudo rules of its own, and `install_layer.sh` removes
-`/etc/sudoers.d/011_viindoo-iot-box` where a box holds it. `install_on_raspios.sh`
-writes `010_pi-nopasswd` itself when it has to create the user `pi`.
+Two users matter on a box. The box service runs as `odoo`, which owns the core tree, the layer tree and
+`/home/pi/odoo.conf`; `/home/pi` belongs to it and stays open to the group of `pi`. The account a person
+logs in with is `pi`.
+
+Both are root, as on the box of Odoo Community: the base system lets `pi` run every command through
+`sudo` without a password (`/etc/sudoers.d/010_pi-nopasswd`), the image script of core makes the same
+rule for `odoo` (`010_odoo-nopasswd`), and core relies on that for `chpasswd`, `systemctl` and for the
+`mkdir`, `chown` and `timedatectl` its service unit runs. The layer adds no sudo rules of its own, and
+`install_layer.sh` removes `/etc/sudoers.d/011_viindoo-iot-box` where a box holds it.
+`install_on_raspios.sh` writes `010_pi-nopasswd` itself when it has to create the user `pi`.
 
 No list of commands could limit the user, because the box runs scripts of the tree that user owns
 as root. What protects a box is the lock on the routes of the box page, the fact that no
-credential is published (not the master password, not the password of the user), and the release
-channel the box follows.
+credential is published (not the master password, not the password of the user), no SSH
+certificate authority is trusted, and the release channel the box follows.
 
 `install_layer.sh` sets the password field of `pi` to exactly `!`: no password logs in, over SSH
 or otherwise, and no hash is kept behind the mark. Nothing else needs that password, since
 `sudo` and the box service do not ask for it. The password for SSH is the one the box page shows
-under "SSH password"; asking for it writes a whole new field, and when the box is paired the box
-service does so itself. Running `install_layer.sh` again locks the field again.
+under "Password for shell access"; asking for it writes a whole new field, and when the box is
+paired core sets a new random one at each start of the box service. Running `install_layer.sh`
+again locks the field again.
 
 ## Roll-back guard
 

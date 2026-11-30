@@ -1,4 +1,5 @@
 """What the server learns of the box, and the live channel of the box."""
+import tempfile
 import time
 
 import common
@@ -8,7 +9,16 @@ CREDENTIAL = 'suite-credential-reports'
 DEVICE = 'box_suite_device'
 OWN_NAME = 'box.shop.example'
 # The seams the box applies once it has started; a test of this file moves one of them.
-SEAMS = (1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 15, 17, 18)
+SEAMS = (1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 15, 18)
+# The software box has no network: core finds the box at an address of the site, as it does on one.
+SITE_ADDRESS = '192.0.2.50'
+CORE_FINDS_AN_ADDRESS = {
+    'def get_ip():': f'def get_ip():\n    return {SITE_ADDRESS!r}\n\n\ndef _address_of_the_machine():'}
+
+
+def start_on_a_network():
+    """Start the box in this process, at an address of the site."""
+    common.start(common.configuration_file(tempfile.mkdtemp(prefix='box-suite-'), core_changes=CORE_FINDS_AN_ADDRESS))
 
 
 def report_changes_made_while_the_server_is_down(port):
@@ -18,7 +28,7 @@ def report_changes_made_while_the_server_is_down(port):
         ``tried_meanwhile``, whether the box tried to tell the server while it was down
     :rtype: dict
     """
-    common.start()
+    start_on_a_network()
     reporting = common.layer('reporting')
     # The suite shortens the longest wait between two tries of the box.
     reporting.RETRY_LONGEST = 2
@@ -43,7 +53,7 @@ def bring_the_server_up_after_the_box_started(port):
         box subscribed to its live channel; ``restarts``, how often the box asked for a restart of the box service
     :rtype: dict
     """
-    common.start()
+    start_on_a_network()
     reporting = common.layer('reporting')
     reporting.RETRY_LONGEST = 2
     before = reporting.channel()['state']
@@ -63,7 +73,7 @@ def reconnect_the_live_channel(port):
     :rtype: dict
     """
     server = box.LiveChannelServer(port=port)
-    common.start()
+    start_on_a_network()
     common.wait_until(server.subscriptions, 'the box to subscribe to its live channel', 60)
     box.plug(DEVICE)
     common.wait_until(lambda: any(DEVICE in report['devices'] for report in server.reports()), 'the new device')
@@ -74,6 +84,24 @@ def reconnect_the_live_channel(port):
     return {'after_drop': [(kind, sorted(what['devices']) if kind == 'report' else '') for kind, what in after]}
 
 
+def receive_a_channel_once_connected(port):
+    """Start a box beside a server that gives it no channel, then have the server give one.
+
+    :return: ``subscribed_to``, the channels the box subscribed to, in order
+    :rtype: dict
+    """
+    server = box.LiveChannelServer(port=port, channel='')
+    start_on_a_network()
+    common.layer('reporting').RETRY_LONGEST = 2
+    common.wait_until(server.subscriptions, 'the box to subscribe to its live channel', 60)
+    server.channel = 'box-suite-given-later'
+    common.layer('reporting').request_report()
+    common.wait_until(
+        lambda: any('box-suite-given-later' in subscription['channels'] for subscription in server.subscriptions()),
+        'the box to subscribe to the channel the server gave', 60)
+    return {'subscribed_to': [subscription['channels'] for subscription in server.subscriptions()]}
+
+
 def serve_the_server_as_a_stock_box_does(port):
     """Start a box with a network card beside its server, then have the server print on its receipt printer.
 
@@ -82,9 +110,9 @@ def serve_the_server_as_a_stock_box_does(port):
         whether the receipt was printed
     :rtype: dict
     """
-    common.give_a_hardware_address()
     server = box.LiveChannelServer(port=port)
-    common.start()
+    start_on_a_network()
+    common.load_core_handlers(start=('PrinterInterface',))
     common.wait_until(server.subscriptions, 'the box to subscribe to its live channel', 60)
     box.wait_for_devices(box.RECEIPT_PRINTER, box.LABEL_PRINTER, box.OFFICE_PRINTER)
     printers = (box.RECEIPT_PRINTER, box.LABEL_PRINTER, box.OFFICE_PRINTER)
@@ -94,7 +122,7 @@ def serve_the_server_as_a_stock_box_does(port):
     subscription = server.subscriptions()[-1]
     before = box.print_jobs(box.RECEIPT_PRINTER)
     server.send(box.print_command(
-        subscription['mac_address'], box.RECEIPT_PRINTER, 'box-suite-print-1', b'Box suite receipt\n'))
+        subscription['identifier'], box.RECEIPT_PRINTER, 'box-suite-print-1', b'', action='status'))
     try:
         common.wait_until(server.completions, 'the box to confirm the print', 30)
         printed = box.new_print_job(box.RECEIPT_PRINTER, before)
@@ -105,7 +133,7 @@ def serve_the_server_as_a_stock_box_does(port):
         'identifier': reported['iot_box']['identifier'],
         'printers': {printer: reported['devices'][printer]['subtype'] for printer in printers},
         'completions': server.completions(),
-        'printed': b'Box suite receipt' in printed,
+        'printed': b'Viindoo IoT Box' in printed,
     }
 
 
@@ -149,6 +177,15 @@ class TestServerDownWhenTheBoxStarted(ServerAtAPortCase):
         self.assertEqual(happened['restarts'], 0)
 
 
+class TestChannelTheServerGivesWhileTheBoxIsConnected(ServerAtAPortCase):
+
+    def test_box_subscribes_again_to_the_channel_the_server_gives_without_a_restart(self):
+        happened = common.in_new_process(receive_a_channel_once_connected, port=self.configure_a_server())
+
+        self.assertEqual(happened['subscribed_to'][0], [''])
+        self.assertEqual(happened['subscribed_to'][-1], ['box-suite-given-later'])
+
+
 class TestLiveChannelThatReconnects(ServerAtAPortCase):
 
     def test_box_reports_all_its_devices_before_it_subscribes_again(self):
@@ -173,11 +210,11 @@ class TestWhatAStockBoxDoesForTheServer(ServerAtAPortCase):
             type(self).happened = common.in_new_process(serve_the_server_as_a_stock_box_does,
                                                         port=self.configure_a_server())
 
-    def test_box_subscribes_to_its_channel_under_the_hardware_address_it_reports(self):
+    def test_box_subscribes_to_its_channel_under_the_identifier_it_reports(self):
         subscription = self.happened['subscription']
 
         self.assertEqual(subscription['channels'], ['box-suite-channel'])
-        self.assertEqual(subscription['mac_address'], self.happened['identifier'])
+        self.assertEqual(subscription['identifier'], self.happened['identifier'])
 
     def test_box_reports_the_kind_of_each_printer(self):
         self.assertEqual(self.happened['printers'], {
@@ -191,13 +228,14 @@ class TestWhatAStockBoxDoesForTheServer(ServerAtAPortCase):
         self.assertEqual(
             [(completion['print_id'], completion['device_identifier']) for completion in completions],
             [('box-suite-print-1', box.RECEIPT_PRINTER)])
-        self.assertEqual(completions[0]['iot_mac'], self.happened['identifier'])
+        self.assertEqual(completions[0]['iot_box_identifier'], self.happened['identifier'])
+        self.assertEqual((completions[0]['token'], completions[0]['status']), (CREDENTIAL, 'success'))
 
 
 class TestReportOutcomeSeamMoved(common.MovedSeamCase):
     number = 5
     core_changes = {
-        'def send_alldevices(self, iot_client=None):': 'def send_alldevices(self, iot_client=None, force=False):'}
+        'def _send_all_devices(self, server_url=None):': 'def _send_all_devices(self, server_url=None, force=False):'}
     other_seams = tuple(seam for seam in SEAMS if seam != 5)
 
 
@@ -210,5 +248,6 @@ class TestReportOwedSeamMoved(common.MovedSeamCase):
 class TestLiveChannelSeamMoved(common.MovedSeamCase):
     number = 8
     core_changes = {
-        'def on_close(ws, close_status_code, close_msg):': 'def on_close(ws, close_status_code, close_msg, why=None):'}
+        'def on_close(self, ws, close_status_code, close_msg):':
+        'def on_close(self, ws, close_status_code, close_msg, why=None):'}
     other_seams = tuple(seam for seam in SEAMS if seam != 8)

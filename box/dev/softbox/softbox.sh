@@ -27,7 +27,7 @@ Parameters, read from the environment:
   SOFTBOX_HANDLERS  where the simulated devices go: layer, core or none   (default: SOFTBOX_MODULES)
   SOFTBOX_NETWORK   docker network of the container                              (default: none)
   SOFTBOX_PUBLISH   ports of the box to publish, each as 127.0.0.1:HOST:BOX      (default: none)
-  SOFTBOX_SERIAL    serial number of the simulated board
+  SOFTBOX_SERIAL    content of the board file of the container; the box keeps the identifier core gives a test server
   SOFTBOX_IMAGE     name of the image                            (default: viindoo-iot-softbox)
   SOFTBOX_NAME      name of the box container, also its host name (default: viindoo-iot-softbox)
 EOF
@@ -43,21 +43,23 @@ image="${SOFTBOX_IMAGE:-viindoo-iot-softbox}"
 name="${SOFTBOX_NAME:-viindoo-iot-softbox}"
 modules="${SOFTBOX_MODULES:-layer}"
 network="${SOFTBOX_NETWORK:-none}"
-posbox=addons/point_of_sale/tools/posbox
+box_image=addons/iot_box_image
 
 # Names in the first column of a package list, without its comments.
 listed() {
     sed 's/#.*//' "${here}/packages/$1" | awk 'NF {print $1}'
 }
 
-# One of the two package lists of the image script of core.
+# The Debian packages of the box image of core, one a line.
 core_packages() {
-    git -C "${core}" show "${branch}:${posbox}/overwrite_before_init/etc/init_posbox_image.sh" \
-        | awk -v name="$1" '
-            $0 ~ "^" name "=\"" {listing = 1; next}
-            listing && /"$/ {sub(/"$/, ""); print; listing = 0; next}
-            listing' \
-        | tr -d '\134' | awk '{for (field = 1; field <= NF; field++) print $field}'
+    git -C "${core}" show "${branch}:${box_image}/configuration/packages.txt" | tr -d '\r' | awk 'NF'
+}
+
+# The Python libraries of the box image of core that every platform needs: a requirement tied to a platform by a
+# marker (the Raspberry Pi, Windows, the test server of core) is not one of them.
+core_requirements() {
+    git -C "${core}" show "${branch}:${box_image}/configuration/requirements.txt" \
+        | tr -d '\r' | sed 's/#.*//' | awk 'NF && !/;/ {print $1}'
 }
 
 resolve_core() {
@@ -72,12 +74,11 @@ resolve_core() {
 build() {
     local apt pip
     resolve_core
-    apt="$( { core_packages PKGS_TO_INSTALL | grep --invert-match --line-regexp --fixed-strings \
+    apt="$( { core_packages | grep --invert-match --line-regexp --fixed-strings \
                 --file <(listed apt.omit); listed apt.extra; } | sort --unique | xargs)"
-    pip="$(core_packages PIP_TO_INSTALL | grep --invert-match --line-regexp --fixed-strings \
-                --file <(listed pip.omit) | xargs)"
-    if [ -z "${apt}" ] || [ -z "${pip}" ]; then
-        die "no package list found in the image script of core"
+    pip="$(core_requirements | xargs) --upgrade $(listed pip.extra | xargs)"
+    if [ -z "${apt}" ] || [ -z "$(core_requirements)" ]; then
+        die "no package list found in the box image of core"
     fi
     docker build "$@" --tag "${image}" --build-arg "APT_PACKAGES=${apt}" --build-arg "PIP_PACKAGES=${pip}" "${here}"
 }
@@ -159,7 +160,7 @@ case "${command}" in
     exec)
         [ $# -gt 0 ] || die "exec needs a command"
         if [ -t 0 ] && [ -t 1 ]; then terminal=(--interactive --tty); else terminal=(); fi
-        docker exec "${terminal[@]}" --user pi --workdir /home/pi --env HOME=/home/pi "${name}" "$@"
+        docker exec "${terminal[@]}" --user odoo --workdir /home/pi --env HOME=/home/pi "${name}" "$@"
         ;;
     restart)
         docker restart "${name}" > /dev/null

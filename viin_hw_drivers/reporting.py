@@ -1,10 +1,10 @@
 """What the box tells its server, and what became of it.
 
-Core reports the box and its devices when one of them changes, forgets a report
-the server did not get, and opens its live channel only if the server answered
-when the box started. This file keeps what became of each report, has a report
-that is still owed sent again, lets any part of the layer ask for one, and
-opens the live channel as soon as the server gives one.
+Core reports the box and its devices when one of them changes, retries a
+report a few times, and builds its live channel client once, with the channel
+the server had given when the box started. This file keeps what became of each
+report, has a report that is still owed sent again, lets any part of the layer
+ask for one, and gives the live channel the channel the server gives later.
 """
 import logging
 import threading
@@ -28,15 +28,10 @@ CONNECTING = 'connecting'
 CONNECTED = 'connected'
 RECONNECTING = 'reconnecting'
 
-# Core waits for the answer to a report without any limit: a server that goes down with a report on its way
-# would hold the device loop, and with it every later report, until the box is restarted.
-REPORT_TIMEOUT = 30
 # A report the server did not take is sent again after RETRY_FIRST seconds, then each time after twice as long,
 # RETRY_LONGEST at most: core logs every failed report in full, and a server may stay down for a night.
 RETRY_FIRST = 5
 RETRY_LONGEST = 60
-# How many reports may wait at once for an answer that did not come in time.
-MAX_UNANSWERED = 3
 MAX_ERROR = 200
 
 
@@ -48,19 +43,9 @@ def _age(stamp):
     return None if stamp is None else max(0, int(time.monotonic() - stamp))
 
 
-class _Answer:
-    """Stands for the live channel client in one report of core.
-
-    Core gives the channel the server answered to the client it is handed, and
-    gives nothing when no answer it could read came back: that is all core lets
-    out of what became of a report.
-    """
-
-    @property
-    def state(self):
-        if 'iot_channel' not in vars(self):
-            return UNREACHABLE
-        return ACCEPTED if self.iot_channel and isinstance(self.iot_channel, str) else REFUSED
+class _NoAnswer(str):
+    """Stands for the channel in a report: core replaces it with the channel the server answers, and with nothing
+    when no answer it could read came back."""
 
 
 class _Ledger:
@@ -80,7 +65,6 @@ class _Ledger:
         self._failed = 0
         self._retry_at = 0.0
         self._delay = RETRY_FIRST
-        self._waiting = 0
 
     def begin(self):
         """Start counting a report.
@@ -115,19 +99,6 @@ class _Ledger:
         with self._lock:
             self._asked += 1
             self._retry_at = 0.0
-
-    def unanswered(self):
-        with self._lock:
-            self._waiting += 1
-
-    def answered(self):
-        with self._lock:
-            self._waiting -= 1
-
-    def waiting(self):
-        """How many reports the box stopped waiting for are still on their way."""
-        with self._lock:
-            return self._waiting
 
     def _owed(self):
         return self._asked > self._accepted[1] or self._failed > self._accepted[0]
@@ -167,6 +138,8 @@ class _Channel:
 
 _ledger = _Ledger()
 _channel = _Channel()
+# Set on the thread of a connection of the live channel while it reports, before it subscribes.
+_connecting = threading.local()
 
 
 def outcome():
@@ -201,9 +174,8 @@ def is_due():
 def report():
     """Report the box and all its devices to the server now, on the calling thread.
 
-    The report carries what the box has at this moment. It takes REPORT_TIMEOUT
-    seconds at most and a failure is logged, never raised: a report the server
-    did not take stays owed, and the device loop sends it again.
+    The report carries what the box has at this moment. A failure is logged by core, never raised: a report the
+    server did not take stays owed, and the device loop sends it again.
 
     :return: `outcome()`
     """
@@ -211,117 +183,44 @@ def report():
         manager = core('main').manager
         # Core reports what it last compared: this makes it look at the devices, the address and the version now.
         manager._get_changes_to_send()
-        manager.send_alldevices(_channel.client)
-    except Exception:
+        manager._send_all_devices()
+    except Exception:  # a report that cannot be sent stays owed
         _ledger.ask()
         _logger.exception('The box could not send its report to the server')
     return outcome()
 
 
-class _Report:
-    """One report of core, on a thread of its own: whoever asked for it waits REPORT_TIMEOUT at most."""
-
-    def __init__(self, send, client):
-        self._send = send
-        self._client = client
-        self._number, self._asked = _ledger.begin()
-        self._answer = _Answer()
-        self._handover = threading.Lock()
-        self._ended = threading.Event()
-        self._abandoned = False
-        self.raised = None
-
-    def _run(self):
-        try:
-            self._send(self._answer)
-        except Exception as error:
-            self.raised = error
-        finally:
-            with self._handover:
-                if 'iot_channel' in vars(self._answer) and self._client is not None:
-                    self._client.iot_channel = self._answer.iot_channel
-                _ledger.end(self._number, self._asked, self._answer.state)
-                self._ended.set()
-            if self._abandoned:
-                _ledger.answered()
-                if self.raised:
-                    _logger.error(
-                        'A report of this box to its server failed after the box had stopped waiting for it',
-                        exc_info=self.raised)
-                open_channel()
-
-    def send(self):
-        """Send the report.
-
-        :return: ``False`` when the server has not answered in time, and the report goes on alone
-        """
-        threading.Thread(target=self._run, name=f'ViinReport-{self._number}', daemon=True).start()
-        self._ended.wait(REPORT_TIMEOUT)
-        with self._handover:
-            if not self._ended.is_set():
-                self._abandoned = True
-                _ledger.unanswered()
-                _ledger.end(self._number, self._asked, UNREACHABLE)
-        return not self._abandoned
-
-    @staticmethod
-    def skip():
-        """Count a report as one the server did not get, without sending it."""
-        _ledger.end(*_ledger.begin(), UNREACHABLE)
-
-
-def deliver(send, client, has_server):
+def deliver(send, manager, has_server):
     """Run one report of core and keep what became of it.
 
-    :param send: the report of core, called with `client`
-    :param client: the live channel client core hands it, ``None`` when it hands none
-    :raises Exception: what `send` raises, unless it took longer than REPORT_TIMEOUT
+    :param send: the report of core, called without arguments
+    :param manager: core's device manager, which keeps the channel the server answered
+    :param has_server: whether the box has a server to report to
+    :raises Exception: what `send` raises
     """
     if not has_server:
-        return send(client)
-    first = client is not None and _hold(client)
-    if _ledger.waiting() >= MAX_UNANSWERED:
-        # Each of them holds a thread and a connection for as long as the server leaves it without an answer.
-        _logger.warning(
-            '%s reports of this box are still waiting for an answer of the server: no other is sent meanwhile',
-            MAX_UNANSWERED)
-        _Report.skip()
-        return None
-    report_of_core = _Report(send, client)
-    if not report_of_core.send():
-        _logger.warning(
-            'The server did not answer the report of this box within %s seconds: the report will be sent again',
-            REPORT_TIMEOUT)
-        return None
-    if report_of_core.raised:
-        raise report_of_core.raised
-    # After its first report core loads the device handlers, then starts the channel itself.
-    if not first:
-        open_channel()
+        return send()
+    number, asked = _ledger.begin()
+    known = manager.ws_channel
+    manager.ws_channel = answer = _NoAnswer()
+    try:
+        send()
+    finally:
+        given = manager.ws_channel
+        if given is answer:
+            manager.ws_channel = known
+            _ledger.end(number, asked, UNREACHABLE)
+        else:
+            _ledger.end(number, asked, ACCEPTED if given and isinstance(given, str) else REFUSED)
+    open_channel()
     return None
 
 
-def _hold(client):
-    """Keep the live channel client core made.
-
-    :return: whether it is not the one already kept
-    """
+def hold(client):
+    """Keep the live channel client core made, and say whether it has a channel to subscribe to."""
     with _channel.lock:
-        if _channel.client is client:
-            return False
         _channel.client = client
-    _channel.turn(WAITING)
-    start, starting = client.start, threading.Lock()
-
-    def start_once():
-        # Core starts the channel too, when the server answered its first report: a thread starts once.
-        with starting:
-            if client.ident is None:
-                _channel.turn(CONNECTING)
-                start()
-
-    client.start = start_once
-    return True
+    _channel.turn(CONNECTING if client.channel else WAITING)
 
 
 def client():
@@ -333,19 +232,38 @@ def client():
 
 
 def open_channel():
-    """Start the live channel when the server gave one and it does not run yet.
+    """Give the live channel the channel the server gave, and start the client when it does not run.
 
-    :return: whether the channel runs
+    Core builds its client once, with the channel the server had given when the box started: empty when the
+    server did not answer then. A client that has not got the channel the server gives now subscribes to it at its
+    next connection, and is made to connect again at once.
+
+    :return: whether the channel has a client that runs
     """
-    kept = _channel.client
-    if kept is None or not kept.iot_channel:
+    manager = core('main').manager
+    channel = manager.ws_channel
+    if not channel or not isinstance(channel, str) or getattr(_connecting, 'active', False):
         return False
-    if kept.ident is None:
-        try:
-            kept.start()
-        except Exception:
-            _logger.exception('The live channel of this box could not be started')
+    kept = _channel.client
+    try:
+        if kept is not None and kept.ident is None:
+            kept.channel = channel
             return False
+        if kept is None or not kept.is_alive():
+            created = core('websocket_client').WebsocketClient(channel)
+            if created is None:
+                return False
+            hold(created)
+            created.start()
+            return True
+        if kept.channel != channel:
+            kept.channel = channel
+            _channel.turn(CONNECTING)
+            # The client connects again by itself, and subscribes to the channel it holds then.
+            getattr(kept, 'ws', None) and kept.ws.close()
+    except Exception:  # the live channel is retried at the next report
+        _logger.exception('The live channel of this box could not be started')
+        return False
     return True
 
 
@@ -370,14 +288,22 @@ def report_on_connection(connected):
 
     Called before the channel subscribes: the server takes a box that subscribes
     for a box that still has every device it had, so it must know better first.
+    The client then subscribes to the channel the server gave in that report.
 
     :param connected: the live channel client that got the connection
     """
+    with _channel.lock:
+        first = _channel.client is not connected
+    if first:
+        hold(connected)
+    _connecting.active = True
     try:
-        _hold(connected)
-    except Exception:
-        _logger.exception('The live channel client of this box could not be kept')
-    report()
+        report()
+    finally:
+        _connecting.active = False
+    channel = core('main').manager.ws_channel
+    if channel and isinstance(channel, str):
+        connected.channel = channel
 
 
 def channel_opened():
