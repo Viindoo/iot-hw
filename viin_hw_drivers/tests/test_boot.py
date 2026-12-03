@@ -14,7 +14,7 @@ CORE_BEFORE_THE_LAYER = 'iot_drivers,viin_hw_drivers,web'
 ROUTES_FILE = 'controllers.routes'
 ROUTES_SEAM = 13
 # The seams on the printer driver of core and the one on its keyboard driver, which wait for the handler files.
-PRINTER_SEAMS = (19, 27, 31)
+PRINTER_SEAMS = (19, 27)
 KEYBOARD_SEAM = 26
 # The handler file of the software box that loads the printer files of core.
 SOFTBOX_PRINTER_FILE = 'iot_handlers.interfaces.SimulatedPrinterInterface'
@@ -223,7 +223,7 @@ class TestStandaloneCheckOnAMachineThatIsNotABox(common.BoxStateCase):
     def test_seams_that_wait_for_the_device_handlers_of_core_are_deferred(self):
         check = common.seam_check()
 
-        self.assertEqual(check.deferred, {19, 26, 27, 31})
+        self.assertEqual(check.deferred, {19, 26, 27})
 
 
 class TestIntegrityOfTheLayer(common.BoxStateCase):
@@ -234,7 +234,7 @@ class TestIntegrityOfTheLayer(common.BoxStateCase):
         self.assertIs(integrity['ok'], True, integrity['problems'])
         self.assertEqual(
             set(common.seam_states(integrity)),
-            {*range(1, 16), 18, 19, 23, 24, 25, 26, 27, 28, 29, 30, 31} - {14})
+            {*range(1, 16), 18, 19, 23, 24, 25, 26, 27, 28, 29, 30} - {14})
 
     def assert_seams_follow_the_printer_driver(self, started, driver_registered):
         """The seams on the printer driver of core are applied where the box registered it, and not needed where it
