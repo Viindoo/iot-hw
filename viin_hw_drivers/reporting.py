@@ -28,6 +28,10 @@ CONNECTING = 'connecting'
 CONNECTED = 'connected'
 RECONNECTING = 'reconnecting'
 
+# Set once the device loop of core runs: core has then made the live channel client it makes at the end of its start,
+# or none.
+_device_loop = threading.Event()
+
 # A report the server did not take is sent again after RETRY_FIRST seconds, then each time after twice as long,
 # RETRY_LONGEST at most: core logs every failed report in full, and a server may stay down for a night.
 RETRY_FIRST = 5
@@ -231,12 +235,18 @@ def client():
     return _channel.client
 
 
+def device_loop_begun():
+    """Say that the device loop of core runs: what core makes of the live channel at the end of its start is made."""
+    _device_loop.set()
+
+
 def open_channel():
     """Give the live channel the channel the server gave, and start the client when it does not run.
 
-    Core builds its client once, with the channel the server had given when the box started: empty when the
-    server did not answer then. A client that has not got the channel the server gives now subscribes to it at its
-    next connection, and is made to connect again at once.
+    Core builds its client once, at the end of its start, with the channel the server has given by then: empty when
+    the server did not answer. Until then there is no client to give a channel to, and this makes none: a second one
+    would subscribe beside the one core makes next. A client that has not got the channel the server gives now
+    subscribes to it at its next connection, and is made to connect again at once.
 
     :return: whether the channel has a client that runs
     """
@@ -245,6 +255,8 @@ def open_channel():
     if not channel or not isinstance(channel, str) or getattr(_connecting, 'active', False):
         return False
     kept = _channel.client
+    if kept is None and not _device_loop.is_set():
+        return False
     try:
         if kept is not None and kept.ident is None:
             kept.channel = channel

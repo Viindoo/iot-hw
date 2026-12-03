@@ -3,6 +3,7 @@ takes from the live channel the commands of its server only."""
 import inspect
 import json
 import logging
+import threading
 
 from .. import commands, reporting
 from . import CORE, FunctionSeam, PartsSeam, SeamError, core, register
@@ -69,6 +70,8 @@ class ReportOwed(_ManagerSeam):
 
     def replacement(self, original):
         def _get_changes_to_send(manager):
+            if threading.current_thread() is manager:
+                reporting.device_loop_begun()
             changed = original(manager)
             return changed or (bool(core('tools.helpers').get_odoo_server_url()) and reporting.is_due())
 
