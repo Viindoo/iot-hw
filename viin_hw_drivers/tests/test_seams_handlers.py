@@ -351,8 +351,7 @@ class TestHandlerFilesSeamMoved(common.MovedSeamCase):
 
 
 class TestPrintsOfCore(common.BoxCase):
-    """What a print of core does to the print server: core names each document it starts "Odoo print job", and the
-    print server of Debian 12 in its version 2.4.2-3+deb12u10 ends when it starts a document named with a space."""
+    """A print of core reaches a printer of the software box, whose print server is the one a customer gets."""
 
     @classmethod
     def setUpClass(cls):
@@ -367,40 +366,6 @@ class TestPrintsOfCore(common.BoxCase):
 
         self.assertEqual(box.new_print_job(box.OFFICE_PRINTER, before), b'ticket')
         self.assertTrue(box.print_server_runs())
-
-    def test_connection_of_the_printer_driver_starts_each_document_under_a_name_with_no_whitespace(self):
-        started = []
-
-        class Connection:
-            def startDocument(self, printer, job_id, document_name, document_format, last_document):  # noqa: N802
-                started.append(document_name)
-
-        named = common.layer('seams.handlers')._connection_naming_documents_without_spaces(Connection)
-        named().startDocument('queue', 1, ' Odoo print\tjob ', 'application/octet-stream', 1)
-        named().startDocument('queue', 1, 'ticket', 'application/octet-stream', 1)
-
-        self.assertEqual(started, ['Odoo-print-job', 'ticket'])
-        [printer] = box.wait_for_devices(box.OFFICE_PRINTER)
-        self.assertIs(getattr(type(printer.conn), 'viin_document_names', False), True)
-
-
-class TestPrintDocumentNameSeamMoved(common.MovedSeamCase):
-    number = 31
-    core_changes = {'self.conn = Connection()': "self.conn = __import__('cups').Connection()"}
-    other_seams = SEAMS
-
-
-class TestPrintDocumentNameSeamNeededNoMore(common.BoxStateCase):
-    """Core that names its documents without a space leaves the seam nothing to do, and the box stays whole."""
-
-    start_options = {'core_changes': {
-        "job_id, 'Odoo print job', CUPS_FORMAT_AUTO, 1)": "job_id, 'Odoo-print-job', CUPS_FORMAT_AUTO, 1)"}}
-
-    def test_seam_reports_that_it_is_not_needed_and_the_box_is_whole(self):
-        integrity = self.started_box()['integrity']
-
-        self.assertEqual(common.seam_states(integrity).get(31), 'not_needed')
-        self.assertIs(integrity['ok'], True)
 
 
 class TestStatusTicketSeamMoved(common.MovedSeamCase):

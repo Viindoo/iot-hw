@@ -12,7 +12,6 @@ import inspect
 import json
 import logging
 import os
-import re
 import sys
 import threading
 from pathlib import Path
@@ -37,9 +36,6 @@ STATUS_TICKET = '_printer_status_content'
 STATUS_TICKET_SEAM = 19
 PRINT_CONFIRMATION_SEAM = 27
 KEYBOARD_DEVICES_SEAM = 26
-PRINT_DOCUMENT_NAME_SEAM = 31
-PRINTER_MODULE = f'{CORE_HANDLERS}.drivers.printer_driver_L'
-_WHITESPACE = re.compile(r'\s+')
 # What core's status ticket says of the box, each as the text core prints and the one a Viindoo box prints instead.
 TICKET_TITLE = 'title'
 STATUS_TICKET_WORDS = {
@@ -209,8 +205,7 @@ class HandlerFiles(FunctionSeam):
             _step('the list of handler files', _after_core_files, watch.failed)
             _step('the handler files of the layer', _load_layer_files)
             # The printer driver and the keyboard driver of core exist at this point.
-            apply_seams(only=(
-                STATUS_TICKET_SEAM, KEYBOARD_DEVICES_SEAM, PRINT_CONFIRMATION_SEAM, PRINT_DOCUMENT_NAME_SEAM))
+            apply_seams(only=(STATUS_TICKET_SEAM, KEYBOARD_DEVICES_SEAM, PRINT_CONFIRMATION_SEAM))
             # Odoo routes the controllers of the handler files only once its routing is built again.
             _step('the routes of the handler files', reset_cached_properties, http.root)
 
@@ -298,87 +293,6 @@ class StatusTicket(PartsSeam):
             if getattr(function, 'viin_ticket_words', None) is not self._words:
                 setattr(driver, STATUS_TICKET, functools.wraps(function)(_viindoo_ticket(function, self._words)))
         self._words[part] = STATUS_TICKET_WORDS[part]
-
-
-def _document_names(tree):
-    """What the printer driver of `tree`, the handler file, gives as the name of each document it starts.
-
-    :return: one item for each call of `startDocument`: the name when it is written in the call, ``None`` when it is
-        not (a variable, a computation)
-    """
-    driver = _printer_driver(tree)
-    names = []
-    for call in ast.walk(driver) if driver else ():
-        if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr == 'startDocument':
-            name = call.args[2] if len(call.args) > 2 else None
-            names.append(name.value if isinstance(name, ast.Constant) and isinstance(name.value, str) else None)
-    return names
-
-
-def _calls_connection(tree):
-    """Whether the printer driver of `tree` opens its connection to the print server with the name `Connection`."""
-    driver = _printer_driver(tree)
-    return any(isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == 'Connection'
-               for call in ast.walk(driver)) if driver else False
-
-
-def _connection_naming_documents_without_spaces(connection):
-    """A `connection` class that starts each document under a name with no whitespace in it."""
-    class Connection(connection):
-        viin_document_names = True
-
-        def startDocument(self, printer, job_id, document_name, document_format, last_document):  # noqa: N802
-            if isinstance(document_name, str):
-                document_name = _WHITESPACE.sub('-', document_name.strip())
-            return super().startDocument(printer, job_id, document_name, document_format, last_document)
-
-    Connection.__name__ = connection.__name__
-    Connection.__qualname__ = connection.__qualname__
-    return Connection
-
-
-@register
-class PrintDocumentName(PartsSeam):
-    """The print server of Debian 12 in its version 2.4.2-3+deb12u10 ends when it starts a document whose name holds
-    a space, and core names every document it prints "Odoo print job".
-
-    The seam is no longer needed once core names its documents without whitespace: it then reports itself as not
-    needed and replaces nothing. Remove it, its tests and its row in the design (B1) at that time.
-    """
-
-    number = PRINT_DOCUMENT_NAME_SEAM
-    target = f'Connection of the printer driver, its startDocument, in {PRINTER_MODULE}'
-    feature = 'a print reaches the printer whatever name core gives its document: the print server keeps running'
-    after = HandlerFiles.number
-    parts = ('startDocument',)
-
-    def check_part(self, part):
-        try:
-            tree = ast.parse(Path(file_path(PRINTER_HANDLER)).read_bytes())
-        except (OSError, SyntaxError, ValueError) as error:
-            raise SeamError(f'{PRINTER_HANDLER} cannot be read ({type(error).__name__})') from None
-        names = _document_names(tree)
-        if not names:
-            raise SeamNotNeeded(f'{PRINTER_DRIVER} starts no document through the print server')
-        if all(name is not None and not _WHITESPACE.search(name) for name in names):
-            raise SeamNotNeeded(f'{PRINTER_DRIVER} names its documents without whitespace')
-        if not _calls_connection(tree):
-            raise SeamError(f'{PRINTER_DRIVER} does not open its connection with `Connection()`')
-
-    def apply_part(self, part):
-        drivers = [
-            driver for driver in core('main').drivers
-            if driver.__module__ == PRINTER_MODULE and driver.__name__ == PRINTER_DRIVER]
-        if not drivers:
-            raise not_loaded('its printer driver')
-        for driver in drivers:
-            # Core keeps the file it loads out of `sys.modules`: its names are those of the functions it defines.
-            names = inspect.unwrap(vars(driver)['__init__']).__globals__
-            connection = names.get('Connection')
-            if connection is None:
-                raise SeamError(f'{PRINTER_MODULE} has no `Connection`')
-            if not getattr(connection, 'viin_document_names', False):
-                names['Connection'] = _connection_naming_documents_without_spaces(connection)
 
 
 class _Owners:
