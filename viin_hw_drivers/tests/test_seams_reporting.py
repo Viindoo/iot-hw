@@ -1,5 +1,6 @@
 """What the server learns of the box, and the live channel of the box."""
 import tempfile
+import threading
 import time
 
 import common
@@ -102,6 +103,34 @@ def receive_a_channel_once_connected(port):
     return {'subscribed_to': [subscription['channels'] for subscription in server.subscriptions()]}
 
 
+def count_the_live_channel_clients_once_the_device_loop_runs(port, live):
+    """Start a box beside its server, and count the live channel clients it runs once core is in its device loop.
+
+    :param live: whether the server has a live channel to connect to
+    :return: ``clients``, the threads of the live channel client; ``state``, the state of the live channel
+    :rtype: dict
+    """
+    (box.LiveChannelServer if live else common.FakeServer)(port=port, channel='box-suite-channel')
+    start_on_a_network()
+    in_the_loop = threading.Event()
+    manager = common.core('main').manager
+    device_loop = manager._get_changes_to_send
+
+    def noting_the_loop():
+        in_the_loop.set()
+        return device_loop()
+
+    # Core makes its own live channel client before its first look in the loop.
+    manager._get_changes_to_send = noting_the_loop
+    common.wait_until(in_the_loop.is_set, 'core to look at its devices in its loop', 30)
+    reporting = common.layer('reporting')
+    wanted = reporting.CONNECTED if live else reporting.RECONNECTING
+    common.wait_until(lambda: reporting.channel()['state'] == wanted, f'the live channel to be {wanted}', 30)
+    return {
+        'clients': sum(1 for thread in threading.enumerate() if type(thread).__name__ == 'WebsocketClient'),
+        'state': reporting.channel()['state']}
+
+
 def serve_the_server_as_a_stock_box_does(port):
     """Start a box with a network card beside its server, then have the server print on its receipt printer.
 
@@ -184,6 +213,24 @@ class TestChannelTheServerGivesWhileTheBoxIsConnected(ServerAtAPortCase):
 
         self.assertEqual(happened['subscribed_to'][0], [''])
         self.assertEqual(happened['subscribed_to'][-1], ['box-suite-given-later'])
+
+
+class TestLiveChannelClientsOfTheBox(ServerAtAPortCase):
+    """The server gives the channel at the first report, before core makes its own client: the layer must leave that
+    to core, or two clients subscribe, and the state of the live channel passes through `connecting` again each time
+    the second one is made."""
+
+    def test_box_beside_a_server_with_a_live_channel_runs_one_live_channel_client(self):
+        happened = common.in_new_process(
+            count_the_live_channel_clients_once_the_device_loop_runs, port=self.configure_a_server(), live=True)
+
+        self.assertEqual(happened['clients'], 1, happened)
+
+    def test_box_beside_a_server_without_a_live_channel_runs_one_live_channel_client(self):
+        happened = common.in_new_process(
+            count_the_live_channel_clients_once_the_device_loop_runs, port=self.configure_a_server(), live=False)
+
+        self.assertEqual(happened['clients'], 1, happened)
 
 
 class TestLiveChannelThatReconnects(ServerAtAPortCase):
