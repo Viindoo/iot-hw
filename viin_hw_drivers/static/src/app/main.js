@@ -19,12 +19,8 @@ async function start() {
     });
 }
 
+/* The start guard of the page (views/start_guard.js) tells the person and loads the page again. */
 start().catch((error) => {
     console.error("The box page could not start", error);
-    document.body.textContent = "";
-    const message = document.createElement("p");
-    message.style.cssText = "margin:2rem;font-family:system-ui,sans-serif";
-    message.textContent =
-        "Viindoo IoT Box: this page could not start. Reload it; if this stays, restart the box. / Không mở được trang. Hãy tải lại trang; nếu vẫn lỗi, hãy khởi động lại hộp.";
-    document.body.append(message);
+    window.viinBoxStartFailed();
 });

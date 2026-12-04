@@ -42,6 +42,30 @@ class TestPagesOfTheBox(common.BoxCase):
                 self.assertEqual(box.outside_references(self.request(page).get_data(as_text=True)), [])
 
 
+class TestPageThatIsNeverBlank(common.BoxCase):
+    """A script of the page that fails to load stops the application, which then cannot say so: the page carries,
+    ahead of its application, the guard that does."""
+
+    GUARD = common.LAYER_MODULE / 'views' / 'start_guard.js'
+
+    def test_pages_of_the_application_carry_the_start_guard_ahead_of_their_application(self):
+        guard = self.GUARD.read_text(encoding='utf-8')
+        for page, application in (('/', 'src/app/main.js'), ('/status', 'src/app/status.js')):
+            with self.subTest(page=page):
+                text = self.request(page).get_data(as_text=True)
+
+                self.assertEqual(text.count(guard), 1)
+                self.assertLess(text.index(guard), text.index(application))
+                self.assertLess(text.index(guard), text.index('/web/static/lib/owl/owl.js'))
+
+    def test_applications_of_the_pages_tell_the_guard_that_they_could_not_start(self):
+        for application in ('main.js', 'status.js'):
+            with self.subTest(application=application):
+                source = (common.LAYER_MODULE / 'static' / 'src' / 'app' / application).read_text(encoding='utf-8')
+
+                self.assertIn('window.viinBoxStartFailed()', source)
+
+
 class TestIconOfTheTab(common.BoxCase):
 
     def test_browser_asking_for_the_icon_at_the_root_of_the_site_is_given_an_image_without_logging_in(self):

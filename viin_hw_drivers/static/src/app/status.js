@@ -114,6 +114,8 @@ async function start() {
     await mount(StatusPage, document.body);
 }
 
+/* The start guard of the page (views/start_guard.js) tells the person and loads the page again. */
 start().catch((error) => {
     console.error("The page of the screen could not start", error);
+    window.viinBoxStartFailed();
 });
