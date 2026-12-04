@@ -912,6 +912,41 @@ class TestSystemFilesOfTheLayerTakeTheImageOfCoreAway(unittest.TestCase):
         self.assertEqual(splash.read_bytes(), (box.SYSTEM_FILES / SPLASH).read_bytes())
         self.assertEqual(stat.S_IMODE(splash.stat().st_mode), 0o644)
 
+    def test_settings_of_the_screen_program_that_belong_to_root_go_to_the_box_user_who_can_then_rewrite_them(self):
+        settings = Path('/home/odoo/.config/labwc')
+        common.as_root('rm', '-rf', '/home/odoo')
+        self.addCleanup(common.as_root, 'rm', '-rf', '/home/odoo')
+        common.as_root('mkdir', '-p', str(settings))
+        common.as_root('tee', str(settings / 'rc.xml'), data=b'<labwc_config mapToOutput="HDMI-A-1"/>\n')
+        for path in ('/home/odoo', '/home/odoo/.config', str(settings), str(settings / 'rc.xml')):
+            self.assertEqual(Path(path).stat().st_uid, 0)
+
+        done = self.apply()
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        box_user = pwd.getpwnam(common.BOX_USER)
+        for path in (settings, settings / 'rc.xml', settings / 'iot-bg.png'):
+            self.assertEqual((path.stat().st_uid, path.stat().st_gid), (box_user.pw_uid, box_user.pw_gid), path)
+        # What core's display driver does when a screen connects, as the box user.
+        rewritten = subprocess.run(
+            ['sudo', '-n', 'runuser', '-u', common.BOX_USER, '--', 'sed', '-i', 's/HDMI-A-1/HDMI-A-2/',
+             str(settings / 'rc.xml')], capture_output=True, text=True, check=False, timeout=60)
+        self.assertEqual(rewritten.returncode, 0, rewritten.stderr)
+        self.assertIn('HDMI-A-2', (settings / 'rc.xml').read_text())
+
+    def test_settings_of_the_screen_program_that_already_belong_to_the_box_user_are_left_alone(self):
+        settings = Path('/home/odoo/.config/labwc')
+        common.as_root('rm', '-rf', '/home/odoo')
+        self.addCleanup(common.as_root, 'rm', '-rf', '/home/odoo')
+        self.apply()
+        before = settings.stat().st_ino, (settings / 'iot-bg.png').stat().st_mtime_ns
+
+        again = self.apply()
+
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        self.assertNotIn('belongs to', again.stdout)
+        self.assertEqual((settings.stat().st_ino, (settings / 'iot-bg.png').stat().st_mtime_ns), before)
+
     def test_picture_of_the_layer_fills_a_full_hd_screen_with_the_logo_of_viindoo_on_dark_grey(self):
         from PIL import Image
 

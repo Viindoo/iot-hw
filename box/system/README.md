@@ -16,7 +16,10 @@ not: the SSH certificate authority (the `TrustedUserCAKeys` line of the SSH serv
 and `/etc/ssh/ca.pub`). On a running system it restarts the Wi-Fi watch when the program or the
 unit of the watch changed, and starts it otherwise, so that the watch runs the program of the
 release installed - after an update or a roll-back - without waiting for the next start of the
-box; it has the SSH server read its configuration again when it changed that. It starts and
+box; it has the SSH server read its configuration again when it changed that. It hands the
+settings of the screen program (`/home/odoo/.config/labwc`) to the box user, which runs that program and rewrites
+`rc.xml` there when a screen connects: left to root, as an image of Odoo Community made by a root user leaves them,
+the rewrite fails and the touch screen stays mapped to the first HDMI output. It starts and
 stops no other service.
 
 | File | Role |

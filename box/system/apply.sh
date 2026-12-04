@@ -23,6 +23,10 @@ readonly FIRST_START=viin-box-first-start.service
 readonly WIFI=viin-box-wifi.service
 readonly WIFI_WATCH=viin-box-wifi-watch.service
 readonly WIFI_PROGRAM=usr/local/sbin/viin-box-wifi
+# The user the box service and the screen program run as, and the settings of that program: core's display driver
+# rewrites rc.xml there, which creates a temporary file in the directory.
+readonly BOX_USER=odoo
+readonly SCREEN_SETTINGS=/home/odoo/.config/labwc
 
 # Each file under this directory, as its path on the box, with its permissions.
 readonly FILES="
@@ -48,6 +52,7 @@ changed=0
 installed=0
 watch_changed=0
 ssh_changed=0
+owned=0
 
 say() {
     echo "apply.sh: $*"
@@ -151,6 +156,21 @@ without_ssh_certificate_authority() {
     fi
 }
 
+# The image of core copies the settings of the screen program as root and the installation of a layer extracts them
+# as root, so they belong to root, and the screen program, which runs as the box user, cannot create the temporary
+# file with which it rewrites rc.xml (the touch screen then stays mapped to the first HDMI output). They go to the box
+# user, whoever owned them.
+own_screen_settings() {
+    if ! id -u "${BOX_USER}" > /dev/null 2>&1 || [ ! -d "${SCREEN_SETTINGS}" ]; then
+        return 0
+    fi
+    if [ -n "$(find "${SCREEN_SETTINGS}" \( ! -user "${BOX_USER}" -o ! -group "${BOX_USER}" \) -print -quit)" ]; then
+        chown -R "${BOX_USER}:${BOX_USER}" "${SCREEN_SETTINGS}"
+        say "${SCREEN_SETTINGS} belongs to ${BOX_USER}"
+        owned=1
+    fi
+}
+
 [ "$(id -u)" -eq 0 ] || fail "run this file as root"
 
 # The guard is what undoes a release that does not start: one that cannot run replaces nothing.
@@ -173,6 +193,7 @@ while read -r path mode; do
         esac
     fi
 done <<< "${FILES}"
+own_screen_settings
 
 while read -r etc; do
     # Where the box writes the web server block of a name it was issued.
@@ -201,4 +222,4 @@ if [ -d /run/systemd/system ]; then
         systemctl --no-block try-reload-or-restart ssh.service || say "the SSH server could not read its configuration again"
     fi
 fi
-[ "${changed}" -eq 1 ] || [ "${ssh_changed}" -eq 1 ] || say "nothing to change"
+[ "${changed}" -eq 1 ] || [ "${ssh_changed}" -eq 1 ] || [ "${owned}" -eq 1 ] || say "nothing to change"
