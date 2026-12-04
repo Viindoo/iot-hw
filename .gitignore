@@ -30,6 +30,8 @@ _build/
 !.gitignore
 !.mailmap
 !.github
+# the screen settings of the box, laid under the home of the box user
+!/box/system/home/odoo/.config/
 # compiled python files
 *.py[co]
 # setup.py egg_info

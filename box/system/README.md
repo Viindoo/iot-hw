@@ -29,6 +29,7 @@ stops no other service.
 | `etc/systemd/system/odoo.service.d/viindoo.conf` | Runs the guard before each start, and after each stop, of the box service, and bounds the name look-ups of that service to about 4 seconds per name server |
 | `usr/local/sbin/viin-box-guard` | The roll-back guard |
 | `etc/avahi/services/viindoo-iot.service` | Announces the page of the box on the local network |
+| `home/odoo/.config/labwc/iot-bg.png` | The picture the screen of the box shows from the start of the screen until the page of the box opens: the Viindoo logo, white on dark grey, 1920 x 1080, in the place where Odoo Community puts its own picture (the screen program reads it at each start, so a new picture shows from the next start of the box) |
 | `etc/chromium/policies/managed/viindoo-local-network.json` | Lets the kiosk browser of the box open the customer screen without asking whether the page may reach the local network |
 | `etc/systemd/system/viin-box-first-start.service`, `usr/local/sbin/viin-box-first-start` | Give a new box its own master password and host name |
 | `etc/systemd/system/viin-box-wifi.service`, `usr/local/sbin/viin-box-wifi` | Join the Wi-Fi network the box keeps, or wait for the address of a cable, and start the access point of the box when the box has no address, before the box service starts |

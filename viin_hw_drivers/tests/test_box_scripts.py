@@ -27,6 +27,7 @@ RELEASE_CHECK = box.REPOSITORY / 'box' / 'build' / 'check_release.sh'
 APPLY_SCRIPT = box.SYSTEM_FILES / 'apply.sh'
 IMAGE_WORKFLOW = box.REPOSITORY / '.github' / 'workflows' / 'box-image.yml'
 POLICY = 'etc/chromium/policies/managed/viindoo-local-network.json'
+SPLASH = 'home/odoo/.config/labwc/iot-bg.png'
 BUILD_APT = box.REPOSITORY / 'box' / 'build' / 'apt'
 BUILD_APT_SETTINGS = next((BUILD_APT / 'etc' / 'apt' / 'apt.conf.d').iterdir())
 BUILD_APT_SOURCES = next((BUILD_APT / 'etc' / 'apt' / 'sources.list.d').iterdir())
@@ -50,24 +51,26 @@ FIRMWARE_CONFIGURATION = (
     'dtparam=audio=on\n[pi4]\nmax_framebuffers=2\n[all]\ndtoverlay=vc4-fkms-v3d\ndisable_overscan=1\n')
 
 
-def core_file(path):
+def core_file(path, binary=False):
     """Read a file of the pinned core.
 
     :param path: its path in the repository of core
-    :return: its text
+    :param binary: read the bytes of the file, not its text
+    :return: its text, or its bytes
     """
     done = subprocess.run(['git', '-c', 'safe.directory=*', '-C', str(CORE_TREE), 'show', f'HEAD:{path}'],
-                          capture_output=True, text=True, check=True, timeout=60)
+                          capture_output=True, text=not binary, check=True, timeout=60)
     return done.stdout
 
 
-def core_image_file(path):
+def core_image_file(path, binary=False):
     """Read a file that the image of core copies over the system, as the pinned core holds it.
 
     :param path: its path under the files the image copies after its own installation
-    :return: its text
+    :param binary: read the bytes of the file, not its text
+    :return: its text, or its bytes
     """
-    return core_file(f'{CORE_IMAGE_FILES}/{path}')
+    return core_file(f'{CORE_IMAGE_FILES}/{path}', binary)
 
 
 def _bash(program, *arguments, stdin=None):
@@ -826,6 +829,24 @@ class TestImageKeepsNothingAViindooBoxMustNot(unittest.TestCase):
         for named in ('etc/rc.local', 'etc/ssh/ca.pub', 'etc/nginx/conf.d/iot.conf'):
             self.assertIn(named, done.stderr)
 
+    def put_splash(self, content):
+        splash = self.root / SPLASH
+        splash.parent.mkdir(parents=True)
+        splash.write_bytes(content)
+
+    def test_picture_of_core_at_the_start_of_the_screen_is_refused_and_named(self):
+        self.put_splash(core_image_file('home/odoo/.config/labwc/iot-bg.png', binary=True))
+
+        done = self.check()
+
+        self.assertEqual(done.returncode, 1)
+        self.assertIn(SPLASH, done.stderr)
+
+    def test_picture_of_the_layer_at_the_start_of_the_screen_is_accepted(self):
+        self.put_splash((box.SYSTEM_FILES / SPLASH).read_bytes())
+
+        self.assertEqual(self.check().returncode, 0)
+
     def test_directory_that_does_not_exist_is_refused(self):
         self.assertNotEqual(self.check(self.root / 'nowhere').returncode, 0)
 
@@ -878,6 +899,32 @@ class TestSystemFilesOfTheLayerTakeTheImageOfCoreAway(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(rc_local.stat().st_mode), 0o755)
         self.assertEqual(subprocess.run(['bash', str(RELEASE_CHECK), 'image', '/'], capture_output=True, text=True,
                                         check=False, timeout=60).returncode, 0)
+
+    def test_picture_of_core_at_the_start_of_the_screen_is_replaced_by_the_one_of_the_layer(self):
+        splash = Path('/', SPLASH)
+        self.keep_as_it_is(splash)
+        common.as_root('mkdir', '-p', str(splash.parent))
+        common.as_root('tee', str(splash), data=core_image_file(SPLASH, binary=True))
+
+        done = self.apply()
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(splash.read_bytes(), (box.SYSTEM_FILES / SPLASH).read_bytes())
+        self.assertEqual(stat.S_IMODE(splash.stat().st_mode), 0o644)
+
+    def test_picture_of_the_layer_fills_a_full_hd_screen_with_the_logo_of_viindoo_on_dark_grey(self):
+        from PIL import Image
+
+        with Image.open(box.SYSTEM_FILES / SPLASH) as picture:
+            picture = picture.convert('RGB')
+
+        self.assertEqual(picture.size, (1920, 1080))
+        self.assertEqual(picture.getpixel((0, 0)), (0x21, 0x27, 0x2B))
+        # The logo is white, centred, and the only thing on the picture.
+        lit = picture.point(lambda value: 255 if value > 200 else 0).convert('L').getbbox()
+        self.assertLess(abs((lit[0] + lit[2]) / 2 - 960), 8)
+        self.assertLess(abs((lit[1] + lit[3]) / 2 - 540), 8)
+        self.assertGreater(lit[2] - lit[0], 400)
 
     def test_rc_local_of_the_layer_does_what_core_does_at_the_end_of_the_start_but_the_update_of_its_tree(self):
         def commands(text):

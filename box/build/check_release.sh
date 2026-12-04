@@ -36,7 +36,8 @@
 #       etc/nginx), and no handler file of the software box (a Simulated*.py file in a directory the box service
 #       loads handlers from: the iot_handlers directory of a module of core, or of viin_hw_drivers, under home; the
 #       copy of those files that the layer keeps for developers, box/dev/softbox/iot_handlers, is loaded by none): a
-#       box that serves customers has no simulated device. A software box, which leaves the file
+#       box that serves customers has no simulated device, and the picture of the screen at its start (the file
+#       home/odoo/.config/labwc/iot-bg.png) is the one of the layer, not the logo of Odoo Community. A software box, which leaves the file
 #       var/lib/softbox/laid-out, keeps them by design. A file that is not there keeps nothing. Every finding is
 #       printed; any finding makes it fail.
 #
@@ -169,6 +170,11 @@ check_image() {
             refuse "${file}" "is a simulated device of the software box: a box that serves customers has none"
         done < <(find "${root}/home" \( -path '*/addons/*/iot_handlers/*' -o -path '*/viin_hw_drivers/iot_handlers/*' \) \
             -name 'Simulated*.py' | sort || true)
+    fi
+    file="${root}/home/odoo/.config/labwc/iot-bg.png"
+    if [ -f "${file}" ] \
+        && ! cmp --silent "${file}" "$(dirname "${BASH_SOURCE[0]}")/../system/home/odoo/.config/labwc/iot-bg.png"; then
+        refuse "${file}" "is not the picture of the layer: the screen of the box would show the logo of Odoo Community while it starts"
     fi
     return "${found}"
 }
