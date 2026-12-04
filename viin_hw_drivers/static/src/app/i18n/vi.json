@@ -275,7 +275,7 @@
  "device.listen": "Lắng nghe: hãy quét hoặc bấm",
  "device.stop_listening": "Dừng lắng nghe",
  "device.listening": "Đang lắng nghe trong {seconds} giây. Hãy quét mã vạch hoặc bấm phím ngay bây giờ; thao tác của bạn sẽ hiện bên dưới.",
- "device.listen_shared": "Mỗi hộp chỉ phục vụ đầy đủ một trang nghe tại một thời điểm. Trong lúc bạn nghe ở đây, điểm bán hàng hoặc trạm sản xuất đang nghe hộp này có thể bỏ lỡ lần quét hoặc bấm, và trang này cũng vậy. Hãy dừng nghe khi bạn xong.",
+ "device.listen_shared": "Lần quét hoặc bấm của bạn trong lúc nghe ở đây đến trang này và mọi trang khác đang nghe thiết bị này, kể cả điểm bán hàng hay trạm sản xuất: nó có thể thêm một dòng vào đơn của họ. Hãy dừng nghe khi bạn xong.",
  "device.listen_help": "Chọn Lắng nghe, rồi quét hoặc bấm: bạn sẽ thấy hộp nhận được gì từ thiết bị này.",
  "device.received": "Nhận được từ thiết bị:",
  "device.nothing_heard": "Không nhận được gì từ thiết bị này.",
