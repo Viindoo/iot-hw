@@ -36,10 +36,12 @@
 #       etc/nginx), and no handler file of the software box (a Simulated*.py file in a directory the box service
 #       loads handlers from: the iot_handlers directory of a module of core, or of viin_hw_drivers, under home; the
 #       copy of those files that the layer keeps for developers, box/dev/softbox/iot_handlers, is loaded by none): a
-#       box that serves customers has no simulated device, and the picture of the screen at its start (the file
-#       home/odoo/.config/labwc/iot-bg.png) is the one of the layer, not the logo of Odoo Community. A software box, which leaves the file
-#       var/lib/softbox/laid-out, keeps them by design. A file that is not there keeps nothing. Every finding is
-#       printed; any finding makes it fail.
+#       box that serves customers has no simulated device. A software box, which leaves the file
+#       var/lib/softbox/laid-out, keeps them by design. The files of the screen program that the layer replaces are
+#       the layer's: home/odoo/.config/labwc/iot-bg.png, the picture of the start of the screen (core's is its own
+#       logo), and home/odoo/.config/labwc/autostart (core's runs a key combination that stops the compositor of a
+#       box that starts with no screen). A file that is not there keeps nothing. Every finding is printed; any
+#       finding makes it fail.
 #
 # On success it prints one "key=value" line per fact (series, release, candidate, odoo_commit, min_image,
 # and for a tag also mode, layer_commit, channel) and exits 0. On failure it says why on stderr and exits 1.
@@ -171,11 +173,15 @@ check_image() {
         done < <(find "${root}/home" \( -path '*/addons/*/iot_handlers/*' -o -path '*/viin_hw_drivers/iot_handlers/*' \) \
             -name 'Simulated*.py' | sort || true)
     fi
-    file="${root}/home/odoo/.config/labwc/iot-bg.png"
-    if [ -f "${file}" ] \
-        && ! cmp --silent "${file}" "$(dirname "${BASH_SOURCE[0]}")/../system/home/odoo/.config/labwc/iot-bg.png"; then
-        refuse "${file}" "is not the picture of the layer: the screen of the box would show the logo of Odoo Community while it starts"
-    fi
+    # The files of the screen program that core's image puts in the home of the box user, which the layer replaces:
+    # the picture of the start of the screen, and what the program runs at its start.
+    for file in iot-bg.png autostart; do
+        if [ -f "${root}/home/odoo/.config/labwc/${file}" ] \
+            && ! cmp --silent "${root}/home/odoo/.config/labwc/${file}" \
+                "$(dirname "${BASH_SOURCE[0]}")/../system/home/odoo/.config/labwc/${file}"; then
+            refuse "${root}/home/odoo/.config/labwc/${file}" "is not the file of the layer: the screen of the box shows the logo of Odoo Community while it starts, and the compositor stops on a box that starts with no screen"
+        fi
+    done
     return "${found}"
 }
 

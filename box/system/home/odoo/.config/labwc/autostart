@@ -1,0 +1,15 @@
+# What the compositor of the box runs when it starts, as the box user.
+
+# The picture of the screen until the page of the box opens, on the colour of the picture where a screen is not of
+# its proportions.
+swaybg -c '#21272B' -i ~/.config/labwc/iot-bg.png -m fit >/dev/null 2>&1 &
+
+# Hide the mouse pointer: the key combination of rc.xml hides it and moves it off the screen. The compositor stops
+# when that key combination runs while no screen is plugged in, so it runs once there is a screen, and a box starts
+# with or without one.
+(
+    until [ -n "$(wlr-randr 2>/dev/null)" ]; do
+        sleep 2
+    done
+    wtype -M alt -M logo h -m alt -m logo
+) >/dev/null 2>&1 &

@@ -28,6 +28,9 @@ APPLY_SCRIPT = box.SYSTEM_FILES / 'apply.sh'
 IMAGE_WORKFLOW = box.REPOSITORY / '.github' / 'workflows' / 'box-image.yml'
 POLICY = 'etc/chromium/policies/managed/viindoo-local-network.json'
 SPLASH = 'home/odoo/.config/labwc/iot-bg.png'
+AUTOSTART = 'home/odoo/.config/labwc/autostart'
+HIDE_POINTER = 'wtype -M alt -M logo h -m alt -m logo'
+COMPOSITOR_UNIT = 'etc/systemd/system/labwc.service.d/viindoo.conf'
 BUILD_APT = box.REPOSITORY / 'box' / 'build' / 'apt'
 BUILD_APT_SETTINGS = next((BUILD_APT / 'etc' / 'apt' / 'apt.conf.d').iterdir())
 BUILD_APT_SOURCES = next((BUILD_APT / 'etc' / 'apt' / 'sources.list.d').iterdir())
@@ -44,11 +47,6 @@ SSH_CONFIGURATION = Path('/etc/ssh/sshd_config')
 SSH_AUTHORITY_KEY = Path('/etc/ssh/ca.pub')
 # The line core's image script appends to the configuration of the SSH server.
 SSH_AUTHORITY_LINE = 'TrustedUserCAKeys /etc/ssh/ca.pub'
-
-
-# The firmware configuration of a box as core's image script leaves it: the stock sections, the last of them [all].
-FIRMWARE_CONFIGURATION = (
-    'dtparam=audio=on\n[pi4]\nmax_framebuffers=2\n[all]\ndtoverlay=vc4-fkms-v3d\ndisable_overscan=1\n')
 
 
 def core_file(path, binary=False):
@@ -270,9 +268,6 @@ class TestLayerInstalledInTheHomeOfAnImage(unittest.TestCase):
         self.sudo('install', '--owner', common.BOX_USER, '--group', common.BOX_USER, '--mode', '0600', '/dev/null',
                   str(self.home / 'odoo.conf'))
         self.sudo('tee', str(self.home / 'odoo.conf'), stdin='[options]\nhttp_port = 8069\n')
-        # The firmware configuration of the image, which the installer writes the screen setting into.
-        self.boot_config = self.scratch / 'config.txt'
-        self.boot_config.write_text(FIRMWARE_CONFIGURATION)
         # The installer locks the password of the box user; the suite needs it back as it was.
         kept = self.sudo('getent', 'shadow', 'pi').stdout.strip().split(':')[1]
         self.addCleanup(subprocess.run, ['sudo', '-n', 'usermod', '--password', kept, 'pi'], check=False,
@@ -315,7 +310,7 @@ class TestLayerInstalledInTheHomeOfAnImage(unittest.TestCase):
         return subprocess.run(
             ['sudo', '-n', 'bash', str(INSTALL_SCRIPT), '--layer-ref', 'start', '--layer-source',
              str(self.layer_source), '--core-source', str(self.core_remote), '--home', str(self.home),
-             '--skip-apt', '--skip-system', '--boot-config', str(self.boot_config)],
+             '--skip-apt', '--skip-system'],
             capture_output=True, text=True, check=False, timeout=300)
 
     def as_box_user(self, *command):
@@ -375,24 +370,6 @@ class TestLayerInstalledInTheHomeOfAnImage(unittest.TestCase):
 
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assert_installed_for_the_box_user()
-
-    def test_installer_sets_the_screen_setting_of_the_firmware_once(self):
-        first = self.install()
-        written = self.boot_config.read_text()
-        second = self.install()
-
-        self.assertEqual(first.returncode, 0, first.stderr)
-        self.assertEqual(second.returncode, 0, second.stderr)
-        self.assertEqual(written, FIRMWARE_CONFIGURATION + 'hdmi_force_hotplug=1\n')
-        self.assertEqual(self.boot_config.read_text(), written)
-
-    def test_installer_fails_naming_the_firmware_configuration_when_there_is_none(self):
-        self.boot_config.unlink()
-
-        done = self.install()
-
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn(str(self.boot_config), done.stderr)
 
     def test_box_user_can_still_create_its_files_in_its_home_after_the_install(self):
         """The box software stages its state file in the home before it replaces the old one."""
@@ -691,6 +668,70 @@ class TestSystemFilesOfTheBox(unittest.TestCase):
         self.assertEqual(policy.stat().st_uid, 0)
 
 
+class TestWhatTheCompositorRunsAtItsStart(unittest.TestCase):
+    """``autostart`` runs at the start of the compositor, whether or not a screen is plugged in. The key combination
+    that hides the pointer stops the compositor when it runs with no screen, so it waits for one."""
+
+    POLL = 2
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+        self.log = self.directory / 'calls'
+        self.screens = self.directory / 'screens'
+        self.screens.write_text('')
+        bin_directory = self.directory / 'bin'
+        bin_directory.mkdir()
+        for program in ('swaybg', 'wtype'):
+            (bin_directory / program).write_text(f'#!/bin/sh\necho "{program} $*" >> {self.log}\n')
+        # What the program that lists the screens prints: nothing while none is plugged in.
+        (bin_directory / 'wlr-randr').write_text(f'#!/bin/sh\ncat {self.screens}\n')
+        for program in bin_directory.iterdir():
+            program.chmod(0o755)
+        self.environment = {'PATH': f'{bin_directory}:/usr/bin:/bin', 'HOME': str(self.directory)}
+        # No process of the test outlives it: a screen is plugged in at its end, which ends the wait, and the end of
+        # the wait is awaited.
+        self.addCleanup(self.end_the_wait)
+        subprocess.run(['sh', str(box.SYSTEM_FILES / AUTOSTART)], env=self.environment, check=True, timeout=30,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def end_the_wait(self):
+        self.plug_screen()
+        self.wait_for(HIDE_POINTER)
+
+    def plug_screen(self):
+        self.screens.write_text('HDMI-A-1 "Some screen" (HDMI-A-1)\n')
+
+    def picture_call(self):
+        # The picture, on the colour it is made on.
+        return f"swaybg -c #21272B -i {self.directory}/.config/labwc/iot-bg.png -m fit"
+
+    def calls(self):
+        return self.log.read_text().splitlines() if self.log.exists() else []
+
+    def wait_for(self, call):
+        deadline = time.monotonic() + self.POLL * 3
+        while time.monotonic() < deadline and call not in self.calls():
+            time.sleep(0.2)
+        return call in self.calls()
+
+    def test_picture_of_the_start_is_shown_at_once_with_or_without_a_screen(self):
+        self.assertTrue(self.wait_for(self.picture_call()))
+
+    def test_pointer_is_not_hidden_while_no_screen_is_plugged_in(self):
+        self.assertTrue(self.wait_for(self.picture_call()))
+        time.sleep(self.POLL * 2)
+
+        self.assertNotIn(HIDE_POINTER, self.calls())
+
+    def test_pointer_is_hidden_once_a_screen_is_plugged_in_later(self):
+        time.sleep(1)
+        self.plug_screen()
+
+        self.assertTrue(self.wait_for(HIDE_POINTER), self.calls())
+
+
 class TestImageKeepsNothingAViindooBoxMustNot(unittest.TestCase):
     """``check_release.sh image`` reads the files of an image, or of a box laid out as one: core's image starts the
     box by moving its tree to the head of the upstream repository, trusts an SSH certificate authority and lists the
@@ -847,6 +888,24 @@ class TestImageKeepsNothingAViindooBoxMustNot(unittest.TestCase):
 
         self.assertEqual(self.check().returncode, 0)
 
+    def put_labwc_file(self, name, content):
+        file = self.root / 'home' / 'odoo' / '.config' / 'labwc' / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(content)
+
+    def test_autostart_of_core_is_refused_and_named(self):
+        self.put_labwc_file('autostart', core_image_file('home/odoo/.config/labwc/autostart', binary=True))
+
+        done = self.check()
+
+        self.assertEqual(done.returncode, 1)
+        self.assertIn(AUTOSTART, done.stderr)
+
+    def test_autostart_of_the_layer_is_accepted(self):
+        self.put_labwc_file('autostart', (box.SYSTEM_FILES / AUTOSTART).read_bytes())
+
+        self.assertEqual(self.check().returncode, 0)
+
     def test_directory_that_does_not_exist_is_refused(self):
         self.assertNotEqual(self.check(self.root / 'nowhere').returncode, 0)
 
@@ -856,8 +915,6 @@ class TestImageKeepsNothingAViindooBoxMustNot(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_image_that_keeps_one_of_them_is_refused_by_the_verification_of_the_build(self):
-        (self.root / 'boot').mkdir()
-        (self.root / 'boot' / 'config.txt').write_text(FIRMWARE_CONFIGURATION + 'hdmi_force_hotplug=1\n')
         self.put('etc/rc.local', core_image_file('etc/rc.local'))
 
         done = _bash('source "$1"; root="$2"; verify_and_describe_image', str(BUILD_SCRIPT), str(self.root))
@@ -946,6 +1003,62 @@ class TestSystemFilesOfTheLayerTakeTheImageOfCoreAway(unittest.TestCase):
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
         self.assertNotIn('belongs to', again.stdout)
         self.assertEqual((settings.stat().st_ino, (settings / 'iot-bg.png').stat().st_mtime_ns), before)
+
+    def test_autostart_of_core_is_replaced_by_the_one_of_the_layer(self):
+        autostart = Path('/', AUTOSTART)
+        self.keep_as_it_is(autostart)
+        common.as_root('mkdir', '-p', str(autostart.parent))
+        common.as_root('tee', str(autostart), data=core_image_file(AUTOSTART, binary=True))
+
+        done = self.apply()
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(autostart.read_bytes(), (box.SYSTEM_FILES / AUTOSTART).read_bytes())
+        self.assertEqual(subprocess.run(['bash', str(RELEASE_CHECK), 'image', '/'], capture_output=True, text=True,
+                                        check=False, timeout=60).returncode, 0)
+
+    def test_compositor_is_started_again_after_any_number_of_stops_and_not_given_up(self):
+        text = (box.SYSTEM_FILES / COMPOSITOR_UNIT).read_text()
+        sections = dict(re.findall(r'^\[(\w+)\]\n((?:[^\[\n].*\n?)*)', text, re.MULTILINE))
+
+        self.assertIn('StartLimitIntervalSec=0', sections['Unit'].splitlines())
+        self.assertIn('RestartSec=3', sections['Service'].splitlines())
+
+    def run_apply_on_a_system_that_runs_systemd(self, compositor_failed):
+        """Run apply.sh as root where a `systemctl` is that records what it is asked and says whether the compositor
+        is failed.
+
+        :return: the commands given to `systemctl`
+        """
+        directory = tempfile.mkdtemp()
+        self.addCleanup(common.as_root, 'rm', '-rf', directory)
+        log = Path(directory, 'systemctl.log')
+        fake = Path(directory, 'systemctl')
+        fake.write_text('#!/bin/sh\necho "$*" >> %s\n[ "$1" != is-failed ] || [ -n "%s" ]\n' % (
+            log, 'failed' if compositor_failed else ''))
+        fake.chmod(0o755)
+        if not Path('/run/systemd/system').exists():
+            common.as_root('mkdir', '-p', '/run/systemd/system')
+            self.addCleanup(common.as_root, 'rmdir', '/run/systemd/system')
+        Path(directory).chmod(0o755)
+        done = subprocess.run(['sudo', '-n', 'env', f'PATH={directory}:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin',
+                               'bash', str(APPLY_SCRIPT)], capture_output=True, text=True, check=False,
+                              timeout=common.PROCESS_TIMEOUT)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        done_log = subprocess.run(['sudo', '-n', 'cat', str(log)], capture_output=True, text=True, check=False)
+        return done_log.stdout.splitlines()
+
+    def test_compositor_that_systemd_gave_up_is_started_by_the_installation_of_the_files_that_keep_it_alive(self):
+        commands = self.run_apply_on_a_system_that_runs_systemd(compositor_failed=True)
+
+        self.assertIn('reset-failed labwc.service', commands)
+        self.assertIn('--no-block start labwc.service', commands)
+
+    def test_compositor_that_runs_is_not_touched_by_the_installation(self):
+        commands = self.run_apply_on_a_system_that_runs_systemd(compositor_failed=False)
+
+        self.assertFalse([command for command in commands if 'labwc' in command and 'is-failed' not in command],
+                         commands)
 
     def test_picture_of_the_layer_fills_a_full_hd_screen_with_the_logo_of_viindoo_on_dark_grey(self):
         from PIL import Image
@@ -1040,60 +1153,6 @@ class TestSystemFilesOfTheLayerTakeTheImageOfCoreAway(unittest.TestCase):
                               timeout=60)
 
         self.assertEqual(done.returncode, 0, done.stderr)
-
-
-FIRMWARE_CASES = {
-    'last section is all': (FIRMWARE_CONFIGURATION, FIRMWARE_CONFIGURATION + 'hdmi_force_hotplug=1\n'),
-    'last section is another one': (
-        '[all]\na=1\n[cm4]\nb=2\n', '[all]\na=1\n[cm4]\nb=2\n[all]\nhdmi_force_hotplug=1\n'),
-    'no section and no end of line': ('a=1', 'a=1\n[all]\nhdmi_force_hotplug=1\n'),
-    'another value in the last all': ('[all]\nhdmi_force_hotplug=0\na=1\n', '[all]\nhdmi_force_hotplug=1\na=1\n'),
-    'set only in an earlier section': ('[pi4]\nhdmi_force_hotplug=1\n[all]\na=1\n',
-                                       '[pi4]\nhdmi_force_hotplug=1\n[all]\na=1\nhdmi_force_hotplug=1\n'),
-    'only a comment': ('[all]\n#hdmi_force_hotplug=1\n', '[all]\n#hdmi_force_hotplug=1\nhdmi_force_hotplug=1\n'),
-}
-
-
-class TestFirmwareScreenSetting(unittest.TestCase):
-    """The firmware of a box reports a screen on its output whether or not one is plugged in, so X starts."""
-
-    def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.config = Path(directory.name, 'config.txt')
-
-    def firmware(self, mode):
-        return _bash('source "$1"; firmware_hotplug "$2" "$3"', str(INSTALL_LIBRARY), mode, str(self.config))
-
-    def test_setting_goes_under_the_last_all_section_whatever_the_file_ends_with(self):
-        for case, (before, after) in FIRMWARE_CASES.items():
-            with self.subTest(case=case):
-                self.config.write_text(before)
-
-                done = self.firmware('set')
-
-                self.assertEqual(done.returncode, 0, done.stderr)
-                self.assertEqual(self.config.read_text(), after)
-                self.assertEqual(self.firmware('check').returncode, 0)
-
-    def test_file_that_holds_the_setting_is_not_written_again(self):
-        self.config.write_text(FIRMWARE_CONFIGURATION)
-        self.firmware('set')
-        written = self.config.stat().st_mtime_ns
-        text = self.config.read_text()
-
-        done = self.firmware('set')
-
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(self.config.read_text(), text)
-        self.assertEqual(self.config.stat().st_mtime_ns, written)
-
-    def test_file_without_the_setting_under_its_last_all_section_fails_the_check(self):
-        for case, (before, _after) in FIRMWARE_CASES.items():
-            with self.subTest(case=case):
-                self.config.write_text(before)
-
-                self.assertEqual(self.firmware('check').returncode, 1)
 
 
 class TestSoftboxChecksOutTheCoreOfTheBox(unittest.TestCase):
@@ -1336,45 +1395,22 @@ class TestImageHoldsNoSshHostKey(unittest.TestCase):
         self.assertIn(self.UNIT, done.stderr)
 
 
-class TestImageVerificationOfTheScreenSetting(unittest.TestCase):
-    """The build reads the image, not its own intentions: an image with no screen setting, or with a host key, is
-    refused whatever else it holds."""
+class TestImageVerificationOfTheBuild(unittest.TestCase):
+    """The build reads the image, not its own intentions: an image with a host key is refused whatever else it
+    holds."""
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name, 'root')
-        (self.root / 'boot').mkdir(parents=True)
+        self.root.mkdir()
 
     def verify(self):
         return _bash('source "$1"; root="$2"; verify_and_describe_image', str(BUILD_SCRIPT), str(self.root))
 
-    def test_image_without_the_setting_is_refused_and_the_setting_is_named(self):
-        (self.root / 'boot' / 'config.txt').write_text(FIRMWARE_CONFIGURATION)
-
-        done = self.verify()
-
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn('hdmi_force_hotplug=1', done.stderr)
-
-    def test_image_whose_firmware_partition_holds_no_configuration_is_refused(self):
-        done = self.verify()
-
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn('/boot/config.txt', done.stderr)
-
-    def test_image_with_the_setting_is_not_refused_for_it(self):
-        (self.root / 'boot' / 'config.txt').write_text(FIRMWARE_CONFIGURATION + 'hdmi_force_hotplug=1\n')
-
-        done = self.verify()
-
-        self.assertNotIn('hdmi_force_hotplug', done.stderr)
-        self.assertNotIn('/boot/config.txt', done.stderr)
-
     def test_image_with_a_host_key_is_refused_by_the_verification(self):
         (self.root / 'etc' / 'ssh').mkdir(parents=True)
         (self.root / 'etc' / 'ssh' / 'ssh_host_rsa_key').write_text('key\n')
-        (self.root / 'boot' / 'config.txt').write_text(FIRMWARE_CONFIGURATION + 'hdmi_force_hotplug=1\n')
 
         done = self.verify()
 
