@@ -37,9 +37,13 @@ STATUS_TICKET_SEAM = 19
 PRINT_CONFIRMATION_SEAM = 27
 KEYBOARD_DEVICES_SEAM = 26
 # What core's status ticket says of the box, each as the text core prints and the one a Viindoo box prints instead.
+# The title is printed at double width, which is 24 characters a line on 80 mm paper: "Viindoo IoT Box Connected" is
+# longer and the printer breaks it inside its last word, so the name of the box is a line of its own.
 TICKET_TITLE = 'title'
+# The two titles core prints, whole: the words of the title are also in the lines of the body.
+TICKET_TITLES = ('IoT Box Connected', 'IoT Box Status')
 STATUS_TICKET_WORDS = {
-    TICKET_TITLE: ('IoT Box', 'Viindoo IoT Box'),
+    TICKET_TITLE: ('IoT Box ', 'Viindoo IoT Box\n'),
     'server quality': ('To Odoo server:', 'To the server:'),
     'no pairing code': ('Odoo not connected', 'The box is not connected to a server'),
     'box without a network': ('the IoT Box is correc-\ntly connected', 'the box is correctly\nconnected'),
@@ -278,6 +282,10 @@ class StatusTicket(PartsSeam):
             raise SeamError(f'{PRINTER_HANDLER} cannot be read ({type(error).__name__})') from None
         if texts is None:
             raise SeamError(f'{PRINTER_HANDLER} has no {PRINTER_DRIVER}.{STATUS_TICKET}(self)')
+        if part == TICKET_TITLE:
+            if not all(title in texts for title in TICKET_TITLES):
+                raise SeamError(f'{PRINTER_DRIVER}.{STATUS_TICKET} does not print the titles {TICKET_TITLES!r}')
+            return
         core_words = STATUS_TICKET_WORDS[part][0]
         if not any(core_words in text for text in texts):
             raise SeamError(f'{PRINTER_DRIVER}.{STATUS_TICKET} does not print {core_words!r}')
