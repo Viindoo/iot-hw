@@ -1,6 +1,7 @@
 """The device handlers the box loads, the status ticket of a printer, the owner of a device, the answer to an
 action that failed, and the verification of the servers core calls."""
 import inspect
+import re
 import tempfile
 import time
 import types
@@ -250,6 +251,20 @@ class TestStatusTicket(common.BoxCase):
         self.assertIn(BOX_NAME, printed)
         self.assertNotIn(CORE_VENDOR_NAME, printed)
 
+    def test_title_of_the_status_ticket_fits_the_lines_of_a_receipt_printer_for_a_box_with_and_without_a_server(self):
+        for connected in (False, True):
+            with self.subTest(connected=connected):
+                if connected:
+                    self.box_with_server(CREDENTIAL)
+
+                printed = self.printed_status()
+
+                title = re.search(rb'\x1b\x21\x30(.*?)\x1b\x21\x00', printed, re.DOTALL).group(1)
+                # The title is printed at double width: 24 characters a line on 80 mm paper.
+                self.assertEqual(title.split(b'\n')[0], BOX_NAME)
+                self.assertLessEqual(max(len(line) for line in title.split(b'\n')), 24, title)
+                self.assertTrue(title.endswith(b'Connected' if connected else b'Status'), title)
+
     def test_receipt_printer_tested_from_the_box_page_prints_a_ticket_that_names_no_vendor_of_core(self):
         before = box.print_jobs(box.RECEIPT_PRINTER)
 
@@ -371,6 +386,12 @@ class TestPrintsOfCore(common.BoxCase):
 class TestStatusTicketSeamMoved(common.MovedSeamCase):
     number = 19
     core_changes = {'To Odoo server:': 'To the server:'}
+    other_seams = SEAMS
+
+
+class TestStatusTicketTitleMoved(common.MovedSeamCase):
+    number = 19
+    core_changes = {"b'IoT Box Connected'": "b'Box Connected'"}
     other_seams = SEAMS
 
 
