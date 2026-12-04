@@ -275,7 +275,7 @@
  "device.listen": "Listen: scan or press",
  "device.stop_listening": "Stop listening",
  "device.listening": "Listening for {seconds} seconds. Scan a barcode or press a key now; what you do appears below.",
- "device.listen_shared": "A box serves one listening page in full at a time. While you listen here, a point of sale or a work station that listens to this box can miss scans or key presses, and so can this page. Stop listening when you are done.",
+ "device.listen_shared": "A scan or key press you make while you listen here reaches this page and every other page that listens to this device, a point of sale or a work station included: it can add a line to its order. Stop listening when you are done.",
  "device.listen_help": "Choose Listen, then scan or press: you see what the box receives from this device.",
  "device.received": "Received from the device:",
  "device.nothing_heard": "Nothing was received from this device.",
