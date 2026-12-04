@@ -264,7 +264,7 @@ is back). Set this up once:
    remembers the answer for that browser profile and that database address; clearing site data or changing browser
    asks again. On managed terminals IT can allow it in advance, with the Chrome policy
    `LocalNetworkAccessAllowedForUrls` set to the address of your Viindoo database.
-4. Print a test receipt from the POS. The box status in the navbar of the POS should read connected.
+4. Print a test receipt from the POS. Open the menu at the right of the top bar of the POS: its first item is the status of the box, and it should read connected.
 
 A terminal that is not set up shows the cashier "The devices are not connected to this screen. Call your IT." The
 cashier does nothing else: IT repeats step 3 on that terminal. If someone clicked "Block", the browser also shows its
