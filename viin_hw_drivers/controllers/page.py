@@ -36,6 +36,10 @@ LEVEL_NOT_OFFERED = {'status': 'refused', 'reason': 'level_not_offered'}
 BOX_ERROR = {'status': 'failed', 'reason': 'box_error'}
 NO_STORE = [('Cache-Control', 'no-store')]
 
+# What every page of the application carries in itself, ahead of the application: it shows what happened when a
+# script of the page does not load (see the file).
+START_GUARD = (MODULE / 'views' / 'start_guard.js').read_text(encoding='utf-8')
+
 _templates = jinja2.Environment(loader=jinja2.FileSystemLoader(str(MODULE / 'views')), autoescape=True)
 
 
@@ -66,7 +70,7 @@ def _static(path):
 
 
 def _page(template, **values):
-    html = _templates.get_template(template).render(**values)
+    html = _templates.get_template(template).render(start_guard=START_GUARD, **values)
     return request.make_response(html, headers=[('Content-Type', 'text/html; charset=utf-8'), *NO_STORE])
 
 

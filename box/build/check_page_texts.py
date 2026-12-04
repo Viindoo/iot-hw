@@ -27,6 +27,7 @@ HTML_TEXTS = [
     Path('viin_hw_drivers', 'views', 'logs.html'),
     Path('box', 'system', 'usr', 'share', 'viindoo-iot', 'box-down.html'),
     Path('viin_hw_drivers', 'views', 'status.html'),
+    Path('viin_hw_drivers', 'views', 'start_guard.js'),
 ]
 PLACEHOLDER = re.compile(r'\{[A-Za-z_][A-Za-z0-9_]*\}')
 VENDOR_WORD = re.compile(r'odoo\.com|odoo|enterprise|(?<![\d.])\d{2}\.0(?!\d)', re.IGNORECASE)
