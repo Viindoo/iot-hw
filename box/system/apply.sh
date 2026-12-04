@@ -36,6 +36,7 @@ etc/systemd/system/odoo.service.d/viindoo.conf 644
 etc/systemd/system/${FIRST_START} 644
 etc/systemd/system/${WIFI} 644
 etc/systemd/system/${WIFI_WATCH} 644
+home/odoo/.config/labwc/iot-bg.png 644
 usr/local/sbin/viin-box-first-start 755
 ${WIFI_PROGRAM} 755
 ${GUARD} 755
