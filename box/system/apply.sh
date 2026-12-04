@@ -3,7 +3,8 @@
 #
 # Run as root when the box software is installed and after each of its updates. It copies what
 # differs and nothing else, so running it again changes nothing. It also takes away what core's
-# image trusts that a Viindoo box does not: the SSH certificate authority. On a running system it
+# image trusts that a Viindoo box does not: the SSH certificate authority, and what the base system says to
+# SSH logins about a user to set up. On a running system it
 # restarts the Wi-Fi watch when its program or unit changed, and starts it otherwise, and has the
 # SSH server read its configuration again when that changed; it starts the compositor of the screen when systemd
 # gave it up, and starts and stops no other service:
@@ -175,6 +176,32 @@ own_screen_settings() {
     fi
 }
 
+# The base system greets an SSH login with "Please note that SSH may not work until a valid user has been set up",
+# for a system on which no user was set up at its first start. A box has its users from its image, so the greeting
+# is wrong on it, and every login shows it: the line of the SSH server that names the file of that text goes, whichever
+# file of the SSH server holds it. A banner of anyone else's is left as it is.
+without_user_setup_banner() {
+    local etc="$1" file banner staged
+    for file in "${etc}/ssh/sshd_config" "${etc}/ssh/sshd_config.d/"*.conf; do
+        [ -f "${file}" ] || continue
+        while read -r banner; do
+            grep --quiet --no-messages 'valid user has been set up' "${banner}" || continue
+            # The file takes its place whole or not at all, with its owner and mode; its name does not end in .conf.
+            staged="${file}.viin-apply"
+            if ! awk -v target="${banner}" 'tolower($1) == "banner" && NF == 2 && $2 == target { next } { print }' \
+                "${file}" > "${staged}"; then
+                rm -f -- "${staged}"
+                fail "${file} could not be rewritten"
+            fi
+            chmod --reference="${file}" "${staged}"
+            chown --reference="${file}" "${staged}"
+            mv --force "${staged}" "${file}"
+            say "${file} greets with no banner about a user to set up"
+            ssh_changed=1
+        done < <(awk 'tolower($1) == "banner" && NF == 2 { print $2 }' "${file}")
+    done
+}
+
 [ "$(id -u)" -eq 0 ] || fail "run this file as root"
 
 # The guard is what undoes a release that does not start: one that cannot run replaces nothing.
@@ -206,6 +233,7 @@ while read -r etc; do
     link "../${WIFI}" "${etc}/systemd/system/multi-user.target.wants/${WIFI}"
     link "../${WIFI_WATCH}" "${etc}/systemd/system/multi-user.target.wants/${WIFI_WATCH}"
     without_ssh_certificate_authority "${etc}"
+    without_user_setup_banner "${etc}"
 done < <(etc_places)
 
 if command -v nginx > /dev/null; then

@@ -13,7 +13,9 @@ in memory; the card itself is writable), leaves the card read-only if it found i
 release cannot run. It fails too when the web server refuses the configuration it installed.
 It also takes out of the system what the image of Odoo Community trusts and a Viindoo box does
 not: the SSH certificate authority (the `TrustedUserCAKeys` line of the SSH server configuration,
-and `/etc/ssh/ca.pub`). On a running system it restarts the Wi-Fi watch when the program or the
+and `/etc/ssh/ca.pub`). It takes out of the SSH server configuration the banner line that names the file of the base
+system saying "SSH may not work until a valid user has been set up", which every login of a box showed though the
+box has its users; a banner of anyone else's stays. On a running system it restarts the Wi-Fi watch when the program or the
 unit of the watch changed, and starts it otherwise, so that the watch runs the program of the
 release installed - after an update or a roll-back - without waiting for the next start of the
 box; it has the SSH server read its configuration again when it changed that. It hands the

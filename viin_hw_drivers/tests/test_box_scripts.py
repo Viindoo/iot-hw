@@ -31,6 +31,7 @@ SPLASH = 'home/odoo/.config/labwc/iot-bg.png'
 AUTOSTART = 'home/odoo/.config/labwc/autostart'
 HIDE_POINTER = 'wtype -M alt -M logo h -m alt -m logo'
 COMPOSITOR_UNIT = 'etc/systemd/system/labwc.service.d/viindoo.conf'
+USER_SETUP_BANNER = Path('/usr/share/userconf-pi/sshd_banner')
 BUILD_APT = box.REPOSITORY / 'box' / 'build' / 'apt'
 BUILD_APT_SETTINGS = next((BUILD_APT / 'etc' / 'apt' / 'apt.conf.d').iterdir())
 BUILD_APT_SOURCES = next((BUILD_APT / 'etc' / 'apt' / 'sources.list.d').iterdir())
@@ -1059,6 +1060,24 @@ class TestSystemFilesOfTheLayerTakeTheImageOfCoreAway(unittest.TestCase):
 
         self.assertFalse([command for command in commands if 'labwc' in command and 'is-failed' not in command],
                          commands)
+
+    def test_greeting_of_the_base_system_about_a_user_to_set_up_is_taken_out_of_the_ssh_configuration(self):
+        configuration = Path('/etc/ssh/sshd_config.d/viin-banner-test.conf')
+        other = Path('/tmp/viin-other-banner')
+        self.keep_as_it_is(configuration)
+        self.keep_as_it_is(USER_SETUP_BANNER)
+        self.addCleanup(common.as_root, 'rm', '-f', str(other))
+        common.as_root('mkdir', '-p', str(USER_SETUP_BANNER.parent), str(configuration.parent))
+        self.put(USER_SETUP_BANNER, 'Please note that SSH may not work until a valid user has been set up.\n')
+        self.put(other, 'Authorised use only.\n')
+        self.put(configuration, f'Port 22\n  banner {USER_SETUP_BANNER}  \nBanner {other}\n')
+
+        done = self.apply()
+        again = self.apply()
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(configuration.read_text(), f'Port 22\nBanner {other}\n')
+        self.assertNotIn('greets with no banner', again.stdout)
 
     def test_picture_of_the_layer_fills_a_full_hd_screen_with_the_logo_of_viindoo_on_dark_grey(self):
         from PIL import Image
