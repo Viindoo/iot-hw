@@ -1051,7 +1051,9 @@ class TestWatchRunsTheProgramInstalled(common.BoxStateCase):
         programs.mkdir()
         (programs / 'systemctl').write_text(
             '#!/bin/sh\n'
-            f'echo "$*|$(sha256sum < {self.INSTALLED_PROGRAM} | cut -d" " -f1)" >> {self.asked}\n')
+            f'echo "$*|$(sha256sum < {self.INSTALLED_PROGRAM} | cut -d" " -f1)" >> {self.asked}\n'
+            # The compositor of the screen is not failed: the installer must leave it alone.
+            '[ "$1" != is-failed ]\n')
         (programs / 'systemctl').chmod(0o755)
         self.path = f'{programs}:{os.environ["PATH"]}'
 
@@ -1089,7 +1091,8 @@ class TestWatchRunsTheProgramInstalled(common.BoxStateCase):
 
         asked = self.install()
 
-        self.assertEqual([arguments for arguments, _program in asked], [f'--no-block start {self.WATCH}'])
+        self.assertEqual([arguments for arguments, _program in asked],
+                         [f'--no-block start {self.WATCH}', 'is-failed --quiet labwc.service'])
 
 
 class TestCoreAccessPointCommandsMoved(common.MovedSeamCase):

@@ -270,13 +270,12 @@ A terminal that is not set up shows the cashier "The devices are not connected t
 cashier does nothing else: IT repeats step 3 on that terminal. If someone clicked "Block", the browser also shows its
 own warning; allow the site again in the site settings of the browser.
 
-**Screens.** A box starts the same with or without a screen plugged in at power-on. The image tells the board to
-report an HDMI screen at all times (`hdmi_force_hotplug=1` in the firmware file `config.txt`, which `install_layer.sh`
-sets on a stock system too),
-so a box with no screen still lists one screen and runs the browser of its customer screen on it, and its scanners,
-printers and scales are listed either way. A screen plugged in while the box runs shows the till page at the
-resolution the box started with; to give the screen its own resolution, switch the box off and on with the screen
-plugged in. The customer screen opens the till page with no permission question: the browser of the box is allowed
+**Screens.** A box starts the same with or without a screen plugged in at power-on. Its compositor (`labwc`) runs
+with no screen at all: scanners, printers and scales are listed either way, and a scan reaches the till. A screen
+plugged in later, on either HDMI output, is listed within a few seconds and shows the page with no restart of the
+box, at the screen's own resolution, as a screen plugged in at power-on does. The compositor is started again
+whenever it stops, and by each update when systemd had given it up (`box/system`, "Compositor"). Until the page
+opens, the screen shows the Viindoo picture of `box/system`. The customer screen opens the till page with no permission question: the browser of the box is allowed
 to reach the local network by a policy file of the box (`box/system/README.md`, "Kiosk browser"), so nothing is
 allowed on the screen itself.
 
@@ -291,7 +290,7 @@ restart or a stop of the service ends within about eight seconds, even when a cl
 the pause above is the time the service takes to start again.
 
 **Scanners.** A USB scanner (or keyboard) that is unplugged and plugged back is listed again by itself, with no
-restart; a box that starts before its screen is up lists the scanner as soon as the screen is.
+restart; a box lists its scanners as soon as its compositor is up, whether or not a screen is plugged in.
 
 **Scales.** The box drives serial scales: Toledo 8217 (from core) and UTE UPA-Q price-computing scales, which speak
 at 9600 baud. Some scales answer nothing while the pan is empty: if a scale is plugged in and the "Devices" section does not show it
@@ -397,8 +396,7 @@ differs. The build also stops unless the image holds `/etc/sudoers.d/010_pi-nopa
 `/etc/sudoers.d/011_viindoo-iot-box`, and unless the password field of `pi` in `/etc/shadow` is exactly `!` and no
 backup of the password files (`/etc/shadow-`, `/etc/gshadow-`) is left. It
 removes the SSH host keys the build made and stops unless the image holds none and enables the unit of the base
-system that makes them (`regenerate_ssh_host_keys.service`): each box makes its own at its first start. It stops
-too unless `/boot/config.txt` holds `hdmi_force_hotplug=1` under its last `[all]` section.
+system that makes them (`regenerate_ssh_host_keys.service`): each box makes its own at its first start.
 The image script of core prints the password it first gives `pi`; the build replaces that line in its log, and
 a build that finds the field not locked says only that, never the field.
 

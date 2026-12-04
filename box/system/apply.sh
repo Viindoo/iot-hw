@@ -5,7 +5,8 @@
 # differs and nothing else, so running it again changes nothing. It also takes away what core's
 # image trusts that a Viindoo box does not: the SSH certificate authority. On a running system it
 # restarts the Wi-Fi watch when its program or unit changed, and starts it otherwise, and has the
-# SSH server read its configuration again when that changed; it starts and stops no other service:
+# SSH server read its configuration again when that changed; it starts the compositor of the screen when systemd
+# gave it up, and starts and stops no other service:
 # the box service restarts the web server each time it starts, and an update restarts the box
 # service.
 set -o errexit
@@ -23,6 +24,7 @@ readonly FIRST_START=viin-box-first-start.service
 readonly WIFI=viin-box-wifi.service
 readonly WIFI_WATCH=viin-box-wifi-watch.service
 readonly WIFI_PROGRAM=usr/local/sbin/viin-box-wifi
+readonly COMPOSITOR=labwc.service
 # The user the box service and the screen program run as, and the settings of that program: core's display driver
 # rewrites rc.xml there, which creates a temporary file in the directory.
 readonly BOX_USER=odoo
@@ -40,6 +42,8 @@ etc/systemd/system/odoo.service.d/viindoo.conf 644
 etc/systemd/system/${FIRST_START} 644
 etc/systemd/system/${WIFI} 644
 etc/systemd/system/${WIFI_WATCH} 644
+etc/systemd/system/labwc.service.d/viindoo.conf 644
+home/odoo/.config/labwc/autostart 644
 home/odoo/.config/labwc/iot-bg.png 644
 usr/local/sbin/viin-box-first-start 755
 ${WIFI_PROGRAM} 755
@@ -217,6 +221,12 @@ if [ -d /run/systemd/system ]; then
         systemctl --no-block restart "${WIFI_WATCH}" || say "the Wi-Fi watch could not be restarted"
     else
         systemctl --no-block start "${WIFI_WATCH}" || say "the Wi-Fi watch could not be started"
+    fi
+    # A box that started with no screen under an earlier release was given up by systemd after five starts: the
+    # compositor is started now that the files that keep it from stopping are in place. One that runs is not touched.
+    if systemctl is-failed --quiet "${COMPOSITOR}"; then
+        systemctl reset-failed "${COMPOSITOR}" || true
+        systemctl --no-block start "${COMPOSITOR}" || say "the compositor could not be started"
     fi
     if [ "${ssh_changed}" -eq 1 ]; then
         systemctl --no-block try-reload-or-restart ssh.service || say "the SSH server could not read its configuration again"

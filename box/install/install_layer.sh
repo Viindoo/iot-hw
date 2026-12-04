@@ -15,10 +15,6 @@
 #   --home DIR            home of the box, where its trees live    (default: /home/pi)
 #   --skip-apt            install no Debian package (avahi-daemon is expected to be there)
 #   --skip-system         do not run the system file installer of the layer
-#   --boot-config FILE    the firmware configuration file that gets the screen setting (default: /boot/firmware/config.txt
-#                         where the system has that directory, /boot/config.txt otherwise, which is where a box mounts
-#                         its firmware partition). Only an install, an image build included, writes it: the updater of a
-#                         box never edits the boot partition, so a box updated in place keeps the file it has
 set -o errexit
 set -o nounset
 set -o pipefail
@@ -36,7 +32,6 @@ channel=""
 BOX_HOME=/home/pi
 skip_apt=""
 skip_system=""
-boot_config=""
 
 # What core's image script leaves on a box, that a Viindoo box does not carry: the third-party tunnel program, the
 # unit that starts it, and the file of settings the unit reads (in the home of the box, not listed here).
@@ -55,19 +50,10 @@ while [ $# -gt 0 ]; do
         --home) BOX_HOME="${2:?--home needs a value}"; shift 2 ;;
         --skip-apt) skip_apt=yes; shift ;;
         --skip-system) skip_system=yes; shift ;;
-        --boot-config) boot_config="${2:?--boot-config needs a value}"; shift 2 ;;
         *) fail "unknown option $1" ;;
     esac
 done
 [ -n "${layer_ref}" ] || fail "--layer-ref is required, for example --layer-ref box-<series>-<release>"
-if [ -z "${boot_config}" ]; then
-    if [ -f /boot/firmware/config.txt ]; then
-        boot_config=/boot/firmware/config.txt
-    else
-        boot_config=/boot/config.txt
-    fi
-fi
-readonly boot_config
 readonly layer_tree="${BOX_HOME}/iot-hw"
 readonly core_tree="${BOX_HOME}/odoo"
 readonly conf="${BOX_HOME}/odoo.conf"
@@ -191,16 +177,6 @@ write_channel() {
     fi
 }
 
-# A box with no screen plugged in at its start would run no compositor, and its scanner would have no keymap; the
-# firmware is told to report a screen at all times (see lib.sh). The setting lives on the boot partition, which only this
-# script writes, in an image build or an install.
-force_hdmi_hotplug() {
-    [ -f "${boot_config}" ] || fail "the firmware configuration ${boot_config} is missing"
-    firmware_hotplug set "${boot_config}"
-    firmware_hotplug check "${boot_config}" || fail "${boot_config} does not hold ${HDMI_HOTPLUG_SETTING} under its last [all] section"
-    say "${boot_config}: ${HDMI_HOTPLUG_SETTING}"
-}
-
 main() {
     local facts series candidate odoo_commit
     require_root
@@ -230,7 +206,6 @@ main() {
     remove_vendor_tunnel
     remove_obsolete_sudoers
     write_channel
-    force_hdmi_hotplug
     if [ -z "${skip_system}" ]; then
         bash "${layer_tree}/box/system/apply.sh"
     fi

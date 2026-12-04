@@ -32,6 +32,8 @@ stops no other service.
 | `etc/systemd/system/odoo.service.d/viindoo.conf` | Runs the guard before each start, and after each stop, of the box service, and bounds the name look-ups of that service to about 4 seconds per name server |
 | `usr/local/sbin/viin-box-guard` | The roll-back guard |
 | `etc/avahi/services/viindoo-iot.service` | Announces the page of the box on the local network |
+| `home/odoo/.config/labwc/autostart` | What the compositor of the screen runs at its start: the picture below, and the key combination that hides the mouse pointer, which runs once a screen is plugged in (see "Compositor") |
+| `etc/systemd/system/labwc.service.d/viindoo.conf` | Starts the compositor again 3 seconds after each stop, however often it stops |
 | `home/odoo/.config/labwc/iot-bg.png` | The picture the screen of the box shows from the start of the screen until the page of the box opens: the Viindoo logo, white on dark grey, 1920 x 1080, in the place where Odoo Community puts its own picture (the screen program reads it at each start, so a new picture shows from the next start of the box) |
 | `etc/chromium/policies/managed/viindoo-local-network.json` | Lets the kiosk browser of the box open the customer screen without asking whether the page may reach the local network |
 | `etc/systemd/system/viin-box-first-start.service`, `usr/local/sbin/viin-box-first-start` | Give a new box its own master password and host name |
@@ -80,6 +82,23 @@ the browser sent; the box service believes it only from the web server itself.
 Without a certificate, on port 80, the box serves a request only when it names an address or
 the host name of the box; any other name is sent on to the address the request arrived at.
 With a certificate the name is checked by the browser, against the certificate.
+
+## Compositor
+
+The screen of the box is drawn by `labwc`, a compositor that runs as the box user (`labwc.service` of Odoo
+Community). The box lists its scanners through the display the compositor holds, and lists a screen when the
+compositor reports an output, so the compositor must run on a box that starts with no screen and keep running
+until one is plugged in. Two things would stop it. The `autostart` of Odoo Community runs, at once, the key
+combination that hides the mouse pointer and moves it off the screen, and with no output the compositor ends on it
+(SEGV, five starts in three seconds). And systemd gives a unit up after five starts in ten seconds. The `autostart`
+of the layer runs the key combination when `wlr-randr` lists a screen, and the drop-in has the compositor started
+again after 3 seconds, however often it stops. A screen plugged in later is listed by the box service every few
+seconds, shows the page at its own resolution, and needs no restart.
+
+The firmware setting `hdmi_force_hotplug=1` has no effect under the KMS driver the image uses (the kernel reports no
+output until the cable is plugged in): the layer does not set it and does not change a box that holds it.
+
+`apply.sh` starts the compositor when systemd gave it up, and does not touch a compositor that runs.
 
 ## Kiosk browser
 

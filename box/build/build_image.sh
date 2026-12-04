@@ -68,7 +68,7 @@ repository="$(cd "${here}/../.." && pwd)"
 work="$(pwd)/box-image-work"
 output="$(pwd)/box-image-out"
 series="" release="" mode="" odoo_commit="" layer_commit="" channel="" image_name=""
-image_dir="" root="" root_device="" boot_device=""
+image_dir="" root="" root_device=""
 
 mounted=()
 mapped=""
@@ -244,11 +244,7 @@ install_layer_in_image() {
     mapped="${image_dir}/iotbox.img"
     mapping="$(kpartx -avs "${mapped}")"
     root_device="/dev/mapper/$(tail -n 1 <<< "${mapping}" | awk '{print $3}')"
-    boot_device="/dev/mapper/$(head -n 1 <<< "${mapping}" | awk '{print $3}')"
     mount_here "${root_device}" "${root}"
-    # The firmware partition is /boot on a box, as core's image script mounts it: the installer writes the screen
-    # setting into /boot/config.txt there.
-    mount_here "${boot_device}" "${root}/boot"
     mount_here --bind /proc "${root}/proc"
     mount_here --bind /sys "${root}/sys"
     mount_here --bind /dev "${root}/dev"
@@ -353,9 +349,6 @@ verify_and_describe_image() {
     refuse_core_requirements_link
     refuse_ssh_host_keys
     bash "${here}/check_release.sh" image "${root}" || fail "the image holds what a Viindoo box does not keep"
-    [ -f "${root}/boot/config.txt" ] || fail "the image holds no /boot/config.txt"
-    firmware_hotplug check "${root}/boot/config.txt" \
-        || fail "/boot/config.txt of the image does not hold ${HDMI_HOTPLUG_SETTING} under its last [all] section"
     # The users need no password to use sudo: core's scripts run commands as root on their behalf, and the base
     # system grants exactly this to the account a person logs in with, which the image script of core copies for the
     # box user. The layer adds no sudoers file of its own.
