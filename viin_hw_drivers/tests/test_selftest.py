@@ -814,6 +814,67 @@ class TestWifiNameOfTheBox(SelfTestCase):
         self.assertEqual(network['ssid'], '')
 
 
+class TestWifiNetworkNamedByItsOwnName(common.BoxCase):
+    """The box page and the self-test name the Wi-Fi network the box is on, not the connection of NetworkManager
+    that joins it: the connection of a network the person joined is the profile of the box, whatever the network is
+    called."""
+
+    def setUp(self):
+        super().setUp()
+        self.network = wifi_common.network_manager(self)
+
+    def network_of_the_box(self, connection, addresses=None):
+        """The `network` of the status the box gives while NetworkManager says the radio is on `connection`."""
+        with box.network(addresses or {'wlan0': '192.0.2.40'}), mock.patch.object(
+                common.core('tools.wifi'), 'get_current', return_value=connection):
+            return self.request('/viin_hw/status').get_json()['network']
+
+    def test_network_joined_from_the_page_is_named_by_its_own_name_and_not_by_the_profile_of_the_box(self):
+        names = {
+            'plain name': 'Workshop',
+            'name in Vietnamese': 'Xưởng in số 3',
+            'signs nmcli writes with a backslash': 'Shop:2\\x\\',
+        }
+        for case, name in names.items():
+            with self.subTest(case):
+                self.network.change(networks={name: WIFI_PASSWORD})
+                with wifi_common.settled():
+                    answer = self.call(WIFI_JOIN, essid=name, password=WIFI_PASSWORD, persistent=True)
+                self.assertEqual(answer.get('status'), 'success', answer)
+
+                # NetworkManager calls the connection of a kept network by the profile of the box.
+                network = self.network_of_the_box(common.layer('wifi').PROFILE)
+
+                self.assertEqual(network['ssid'], name)
+                self.assertNotEqual(network['ssid'], common.layer('wifi').PROFILE)
+
+    def test_network_being_joined_is_named_by_its_own_name_and_not_by_the_trial_profile(self):
+        trial = common.layer('wifi').TRIAL_PROFILE
+        self.network.hold_profile(trial, 'Workshop', WIFI_PASSWORD)
+
+        network = self.network_of_the_box(trial)
+
+        self.assertEqual(network['ssid'], 'Workshop')
+
+    def test_access_point_is_named_by_its_own_name_whatever_connection_core_reports(self):
+        network = self.network_of_the_box('Wired connection 1', {'wlan0': ACCESS_POINT_ADDRESS})
+
+        self.assertEqual(network['kind'], 'access_point')
+        self.assertTrue(network['ssid'].startswith('Viindoo-IoT'), network['ssid'])
+
+    def test_connection_that_networkmanager_holds_no_profile_for_is_named_as_core_names_it(self):
+        self.assertEqual(self.network_of_the_box('Office')['ssid'], 'Office')
+
+    def test_diagnostic_details_of_the_network_line_name_the_network(self):
+        self.network.hold_profile(common.layer('wifi').PROFILE, 'Workshop', WIFI_PASSWORD)
+        with box.network({'wlan0': '192.0.2.40'}), mock.patch.object(
+                common.core('tools.wifi'), 'get_current', return_value=common.layer('wifi').PROFILE):
+            lines = self.request('/viin_hw/status').get_json()['selftest']['lines']
+
+        details = next(line for line in lines if line['id'] == 'network')['details']
+        self.assertEqual(details['ssid'], 'Workshop')
+
+
 class TestPageDataOfCoreIsClosed(SelfTestCase):
 
     def test_page_data_of_core_with_its_keys_of_the_vendor_is_not_served(self):

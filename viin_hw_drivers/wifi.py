@@ -551,6 +551,28 @@ def _on_access_point():
     return f' {ACCESS_POINT[0]} ' in shown.stdout.decode(errors='replace')
 
 
+def connection_ssid(connection):
+    """The name of the Wi-Fi network that the connection of NetworkManager called `connection` joins.
+
+    The connection is called as it is by NetworkManager - the profile of the box, PROFILE, or the trial of a join,
+    TRIAL_PROFILE - and the network is another name: the one the person typed. NetworkManager shows it to the user the
+    box service runs as, which is how the diagnostic file already reads the network the box keeps.
+
+    :param str connection: the name of a connection
+    :return: the name of the network, or ``None`` when NetworkManager holds no such connection or says no name
+    """
+    try:
+        # nmcli writes a name in the character set of its locale, `?` for a character that set lacks: a locale
+        # every system has keeps the name whole whatever locale the box's settings name.
+        done = subprocess.run(['nmcli', '-t', '-g', '802-11-wireless.ssid', 'connection', 'show', 'id', connection],
+                              capture_output=True, env=_nmcli_environment(), check=False, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode:
+        return None
+    return ':'.join(_terse_fields(done.stdout.decode(errors='replace').rstrip('\n'))) or None
+
+
 def _nmcli(*arguments, given=None):
     """Whether `nmcli` with `arguments`, `given` on its standard input, succeeded; a failure is not raised."""
     return _sudo('nmcli', *arguments, given=given)
