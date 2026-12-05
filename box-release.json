@@ -1,7 +1,7 @@
 {
-    "release": "rc.3",
+    "release": "1.0.0",
     "series": "19.0",
     "odoo_commit": "992986785b7adb4c139d90a200336f3d1e9434c2",
     "min_image": "26.11",
-    "candidate": true
+    "candidate": false
 }
