@@ -94,6 +94,7 @@ def _start(problems):
         _load_files(seams)
         _guarded(seams, 'USB library', _import_usb_library)
         _guarded(seams, 'page use', lambda: _part('page_use').begin())
+        _guarded(seams, 'address log', lambda: _part('address_log').begin())
         _guarded(seams, 'box certificate', _keep_certificate,
                  restart_web_server=not in_order or _core_leaves_web_server())
     finally:
