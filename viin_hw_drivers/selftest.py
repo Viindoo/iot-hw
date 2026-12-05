@@ -20,7 +20,6 @@ import http.client
 import ipaddress
 import json
 import logging
-import os
 import re
 import socket
 import ssl
@@ -482,6 +481,21 @@ def _interfaces():
     return found
 
 
+def _wifi_name():
+    """The name of the Wi-Fi network the radio is on: the network itself, not the connection of NetworkManager.
+
+    Core names the connection (`tools.wifi.get_current`), and the connection of a network the person joined from the
+    page is the profile of the box, whatever the network is called; the network is what the profile holds.
+    """
+    try:
+        connection = core('tools.wifi').get_current()
+    except (OSError, subprocess.SubprocessError):
+        return ''
+    if not connection:
+        return ''
+    return _text(wifi.connection_ssid(connection) or connection, 64)
+
+
 def _network():
     helpers = _helpers()
     interfaces = _interfaces()
@@ -494,11 +508,11 @@ def _network():
     kind = ('access_point' if access_point else 'wired' if 'wired' in kinds else 'wifi' if 'wifi' in kinds
             else 'other' if interfaces else 'none')
     ssid = ''
-    if access_point or 'wifi' in kinds:
-        try:
-            ssid = _text(core('tools.wifi').get_current() or '', 64)
-        except (OSError, subprocess.SubprocessError):
-            ssid = ''
+    if access_point:
+        # The access point is the box's own (hostapd), which NetworkManager holds no connection for.
+        ssid = _text(core('tools.wifi').get_access_point_ssid() or '', 64)
+    elif 'wifi' in kinds:
+        ssid = _wifi_name()
     return {
         'kind': kind,
         'address': (helpers.get_ip() or '') if interfaces else '',
@@ -1132,18 +1146,7 @@ def _kept_wifi():
         card_copy = True if 0 in copies else False if set(copies) == {1} else None
     except (OSError, subprocess.SubprocessError):
         card_copy = None
-    network = None
-    try:
-        # nmcli writes a name in the character set of its locale, `?` for a character that set lacks: a locale
-        # every system has keeps the name whole whatever locale the box's settings name.
-        done = subprocess.run(['nmcli', '-t', '-g', '802-11-wireless.ssid', 'connection', 'show', 'id',
-                               wifi.PROFILE], capture_output=True, env=dict(os.environ, LC_ALL='C.UTF-8'),
-                              check=False, timeout=10)
-        if not done.returncode:
-            output = done.stdout.decode(errors='replace').rstrip('\n')
-            network = ':'.join(wifi._terse_fields(output)) or None
-    except (OSError, subprocess.SubprocessError):
-        pass
+    network = wifi.connection_ssid(wifi.PROFILE)
     return {'card_copy': card_copy, 'profile_network': network}
 
 
